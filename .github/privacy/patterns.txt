@@ -1,0 +1,15 @@
+# BrewMDM identifiers that must not enter the current tree (vended privacy sweep, portable subset).
+# Each term is already public elsewhere (accepted history, or rknightion/.github), so listing it here reveals nothing new.
+saga-turtl[e]
+[c]amden
+mbp1[46]
+gfmb[p]
+rob-knigh[t]\.net
+rob-knigh[t]\.com
+/Users/ro[b]/
+/home/ro[b]/
+chat-persona[l]
+HR[N]-[0-9]+
+rkps-awsinfr[a]
+m7kni/ci-tool[s]
+10\.0\.0\.25[4]
