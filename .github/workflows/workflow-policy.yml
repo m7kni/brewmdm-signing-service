@@ -33,8 +33,8 @@ jobs:
           WAIVER = /#\s*(zizmor|actionlint)\s*:/i
           # The input is meaningful only for these audited, immutable callees.
           HOSTED_REUSABLES = %w[
-            rknightion/.github/.github/workflows/ac-evidence.yml@83276a5af512f579d91664ba17762c4d8cfe1319
-            rknightion/.github/.github/workflows/pr-metadata.yml@83276a5af512f579d91664ba17762c4d8cfe1319
+            rknightion/.github/.github/workflows/ac-evidence.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312
+            rknightion/.github/.github/workflows/pr-metadata.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312
           ].freeze
 
           def git(*args, missing_ok: false)
