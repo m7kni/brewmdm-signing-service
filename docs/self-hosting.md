@@ -165,15 +165,12 @@ changes and when you start it by hand from `main`. It never runs for a pull requ
 the registry schema and then deploys, as `just db-migrate` and `just deploy` do.
 
 The workflow names no deployment. It reads every value from the variables of the repository it
-runs in, and it writes `wrangler.production.toml` from them at run time. With a required variable
-missing or malformed, the first step fails, names the variable and deploys nothing. That is what
-happens in a fork or a copy until you set them.
+runs in, and it writes `wrangler.production.toml` from them at run time. Until `SIGNING_WORKER_NAME`
+is set, the job is skipped, which is what happens in a fork or a copy. Once it is set, a required
+variable that is missing or malformed makes the first step fail, name the variable and deploy
+nothing.
 
-If you deploy by hand, turn the workflow off in your copy, or it fails on every change to `main`:
-
-```sh
-gh workflow disable deploy.yml
-```
+If you deploy by hand, leave `SIGNING_WORKER_NAME` unset in your copy and the workflow does nothing.
 
 The workflow stores no secret in GitHub. To use it as it is, you need:
 

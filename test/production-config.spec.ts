@@ -192,7 +192,11 @@ describe("deploy workflow", () => {
       "\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\n",
     );
     expect(deployWorkflow).not.toMatch(/pull_request|workflow_run|issue_comment|schedule/);
-    expect(deployWorkflow).toContain("\n    if: github.ref == 'refs/heads/main'\n");
+    // The job is skipped, never failed, in a repository that has not set its variables, and a
+    // half-configured one still fails closed in the configuration step.
+    expect(deployWorkflow).toContain(
+      "\n    if: github.ref == 'refs/heads/main' && vars.SIGNING_WORKER_NAME != ''\n",
+    );
     // One job, and no other trigger.
     expect(deployWorkflow.match(/^ {2}[a-z][a-z0-9_-]*:$/gm)).toEqual([
       "  push:",

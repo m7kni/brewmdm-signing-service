@@ -28,6 +28,7 @@ never for a pull request. It uses a hosted runner that joins the tailnet through
 identity, and an OpenBao role that must admit only this repository's deploy workflow on `main`
 from a GitHub-hosted runner. Every deployment value, the place of the deploy credential included,
 is a repository variable, so the tree names no deployment. A fork has none of the variables: its
-deploy job fails at the configuration step and reads no credential. Keep it the only deploy job,
+deploy job is skipped and reads no credential. With `SIGNING_WORKER_NAME` set and another variable
+missing, the job fails at the configuration step and reads no credential. Keep it the only deploy job,
 and never give it a pull request trigger. [The setup guide](../docs/self-hosting.md) lists the
 variables.
