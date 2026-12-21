@@ -16,6 +16,11 @@ setup:
 fmt:
     npx biome format --write .
 
+# sweep the lines this branch adds for identifiers that must not be published
+[group('check')]
+privacy:
+    python3 .github/privacy/sweep
+
 # verify formatting without changing files
 [group('check')]
 [no-exit-message]
