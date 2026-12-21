@@ -28,7 +28,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     # A standard GitHub-hosted runner: the repository is public, so no private runner serves it.
     # The job joins the tailnet as a short-lived node to reach the credential store.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
