@@ -14,6 +14,11 @@
   ],
   "packageRules": [
     {
+      "description": "The hosted runner image is pinned by hand. The workflow policy accepts one exact label, so a runner bump fails it and Renovate's pull request would stay red. Move the label together with the policy, in one change.",
+      "matchDatasources": ["github-runners"],
+      "enabled": false
+    },
+    {
       "description": "vitest is pinned by @cloudflare/vitest-pool-workers, which declares vitest ^4.1.0 as a peer. A major bump past that range does not fail as a version conflict: miniflare's proxy worker throws SyntaxError: Unexpected identifier 'file' and names no version. Lift this only when the installed pool's peerDependencies actually widen.",
       "matchPackageNames": ["vitest", "@vitest/runner", "@vitest/snapshot"],
       "matchUpdateTypes": ["major"],

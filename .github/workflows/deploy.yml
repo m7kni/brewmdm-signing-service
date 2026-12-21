@@ -6,7 +6,9 @@ name: Deploy signing service
 # Nothing here names a deployment. The hostname, the Cloudflare resources, the vendor pin, the
 # Access application and the place the deploy credential is kept all come from repository
 # variables (docs/self-hosting.md lists them). A repository without them, such as a fork,
-# deploys nothing: the configuration step fails and names what is missing. Variables are
+# deploys nothing: the job is skipped until SIGNING_WORKER_NAME is set, so a repository that does
+# not deploy stays green. Once it is set, the configuration step fails and names every other
+# variable that is missing, so a half-configured deployment never goes quiet. Variables are
 # identifiers, not secrets. No secret is stored in GitHub, and no vendor certificate or key
 # passes through this workflow: those are Workers secrets that the operator places by hand.
 
@@ -25,7 +27,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.SIGNING_WORKER_NAME != ''
     # A standard GitHub-hosted runner: the repository is public, so no private runner serves it.
     # The job joins the tailnet as a short-lived node to reach the credential store.
     runs-on: ubuntu-24.04
