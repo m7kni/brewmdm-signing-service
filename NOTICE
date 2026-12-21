@@ -1,0 +1,10 @@
+BrewMDM signing service
+Copyright 2026 BrewMDM contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License, version 3, as published by the Free Software Foundation.
+It is distributed without any warranty. See LICENSE for the full text.
+
+The two Apple certificates in worker/apple-chain.ts are public certificates published by Apple Inc.
+They are included so that the service can pin the chain it signs under. No vendor signing
+certificate or key is included.

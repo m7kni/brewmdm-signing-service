@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["local>m7kni/renovate-config"],
+  "prFooter": "Task: none, dependency update",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track digest-pinned OTel Weaver container image in semconv.just.",
+      "managerFilePatterns": ["/^semconv\\.just$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)\\s*\\n[a-z_]+_version := \"(?<currentValue>[^\"@]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\""
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "vitest is pinned by @cloudflare/vitest-pool-workers, which declares vitest ^4.1.0 as a peer. A major bump past that range does not fail as a version conflict: miniflare's proxy worker throws SyntaxError: Unexpected identifier 'file' and names no version. Lift this only when the installed pool's peerDependencies actually widen.",
+      "matchPackageNames": ["vitest", "@vitest/runner", "@vitest/snapshot"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    }
+  ]
+}

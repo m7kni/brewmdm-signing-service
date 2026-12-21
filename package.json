@@ -1,0 +1,44 @@
+{
+  "name": "brewmdm-signing-service",
+  "version": "1.0.0",
+  "description": "Apple MDM vendor CSR signing service for BrewMDM, for operators who hold their own vendor signing certificate.",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "knip": "knip",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/m7kni/brewmdm-signing-service.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/m7kni/brewmdm-signing-service/issues"
+  },
+  "homepage": "https://github.com/m7kni/brewmdm-signing-service#readme",
+  "private": "true",
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@cloudflare/vitest-plugin": "1.13.1",
+    "@cloudflare/workers-types": "5.20261217.1",
+    "knip": "6.57.0",
+    "typescript": "7.1.2",
+    "vitest": "4.1.12",
+    "wrangler": "4.176.1"
+  },
+  "dependencies": {
+    "@peculiar/x509": "3.1.0",
+    "reflect-metadata": "0.2.2"
+  },
+  "overrides": {
+    "miniflare": {
+      "sharp": "0.35.6",
+      "undici": "8.14.1"
+    }
+  }
+}

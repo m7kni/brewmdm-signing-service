@@ -1,0 +1,118 @@
+name: Deploy signing service
+
+# Deploys one instance of the signing service: the one this repository's variables describe.
+# It runs only for main, on a push or a manual dispatch, and never for a pull request.
+#
+# Nothing here names a deployment. The hostname, the Cloudflare resources, the vendor pin, the
+# Access application and the place the deploy credential is kept all come from repository
+# variables (docs/self-hosting.md lists them). A repository without them, such as a fork,
+# deploys nothing: the configuration step fails and names what is missing. Variables are
+# identifiers, not secrets. No secret is stored in GitHub, and no vendor certificate or key
+# passes through this workflow: those are Workers secrets that the operator places by hand.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, and a running one is never cancelled part way through a migration.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    # A standard GitHub-hosted runner: the repository is public, so no private runner serves it.
+    # The job joins the tailnet as a short-lived node to reach the credential store.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # exchanged for a tailnet node and an OpenBao token; required by bao-secret
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install just
+        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      # Fails closed. Every required variable must be set and well shaped, or the step names the
+      # ones that are not and nothing below runs. It needs no dependency and no credential.
+      - name: Write the deployment configuration from repository variables
+        env:
+          TS_WIF_CLIENT_ID: ${{ vars.TS_WIF_CLIENT_ID }}
+          TS_WIF_AUDIENCE: ${{ vars.TS_WIF_AUDIENCE }}
+          SIGNING_DEPLOY_BAO_ADDR: ${{ vars.SIGNING_DEPLOY_BAO_ADDR }}
+          SIGNING_DEPLOY_BAO_ROLE: ${{ vars.SIGNING_DEPLOY_BAO_ROLE }}
+          SIGNING_DEPLOY_BAO_PATH: ${{ vars.SIGNING_DEPLOY_BAO_PATH }}
+          SIGNING_WORKER_NAME: ${{ vars.SIGNING_WORKER_NAME }}
+          SIGNING_ROUTE: ${{ vars.SIGNING_ROUTE }}
+          SIGNING_D1_DATABASE_NAME: ${{ vars.SIGNING_D1_DATABASE_NAME }}
+          SIGNING_D1_DATABASE_ID: ${{ vars.SIGNING_D1_DATABASE_ID }}
+          SIGNING_R2_BUCKET: ${{ vars.SIGNING_R2_BUCKET }}
+          ADMIN_ACCESS_ISSUER: ${{ vars.ADMIN_ACCESS_ISSUER }}
+          ADMIN_ACCESS_AUDIENCE: ${{ vars.ADMIN_ACCESS_AUDIENCE }}
+          MDM_VENDOR_SPKI_SHA256: ${{ vars.MDM_VENDOR_SPKI_SHA256 }}
+          SIGNING_LOG_DESTINATION: ${{ vars.SIGNING_LOG_DESTINATION }}
+          SIGNING_OTLP_ENDPOINT: ${{ vars.SIGNING_OTLP_ENDPOINT }}
+          SIGNING_SECRETS_STORE_ID: ${{ vars.SIGNING_SECRETS_STORE_ID }}
+          SIGNING_OTLP_SECRET_NAME: ${{ vars.SIGNING_OTLP_SECRET_NAME }}
+        run: just production-config </dev/null
+
+      # Locked dependencies go in before the credential is read, so no install script runs with
+      # the deploy token in its environment.
+      - name: Install locked Node dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck before deploy
+        run: npx --no-install tsc --noEmit
+
+      # Custody of the deploy credential lives in OpenBao, not in GitHub. The role must admit
+      # only this repository, this workflow on main and a GitHub-hosted runner, and its policy
+      # must grant read on the one record at the path, which holds CLOUDFLARE_API_TOKEN and
+      # CLOUDFLARE_ACCOUNT_ID. The reader exports both as masked environment variables.
+      #
+      # The runner joins the tailnet as a short-lived node through a federated identity. Its
+      # client id and audience are identifiers, not secrets.
+      #
+      # Placed after the checks above, so an outage of the store does not hide a broken commit
+      # and a broken commit never asks for the credential.
+      - name: Read the deploy credential from OpenBao
+        uses: rknightion/.github/.github/actions/bao-secret@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+        with:
+          role: ${{ vars.SIGNING_DEPLOY_BAO_ROLE }}
+          path: ${{ vars.SIGNING_DEPLOY_BAO_PATH }}
+          bao-addr: ${{ vars.SIGNING_DEPLOY_BAO_ADDR }}
+          tailscale-client-id: ${{ vars.TS_WIF_CLIENT_ID }}
+          tailscale-audience: ${{ vars.TS_WIF_AUDIENCE }}
+          join-tailnet: "true"
+
+      # Schema before code: a failed migration leaves the live Worker untouched.
+      - name: Apply D1 migrations
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          # Exactly the wrangler in package-lock.json, which the gate's dry-run build uses.
+          wranglerVersion: "4.176.1"
+          command: d1 migrations apply REGISTRY --remote --config wrangler.production.toml
+
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.176.1"
+          command: deploy --config wrangler.production.toml

@@ -1,0 +1,85 @@
+groups:
+  - id: registry.brewmdm_signing_service.resource
+    type: attribute_group
+    brief: Resource attributes stamped on every OTLP trace export by worker/telemetry.ts.
+    attributes:
+      - ref: service.name
+        requirement_level: required
+      - ref: service.namespace
+        requirement_level: required
+      - ref: deployment.environment.name
+        requirement_level: required
+      - ref: cloud.provider
+        requirement_level: required
+      - ref: cloud.platform
+        requirement_level: required
+      - ref: telemetry.sdk.name
+        requirement_level: required
+      - ref: telemetry.sdk.language
+        requirement_level: required
+
+  - id: registry.brewmdm_signing_service.signing_log
+    type: attribute_group
+    brief: Structured log fields emitted on console logs by worker/index.ts.
+    attributes:
+      - id: code
+        type:
+          members:
+            - id: signing_unavailable
+              value: "signing_unavailable"
+              brief: "The Worker could not complete CSR signing and returned HTTP 503."
+              stability: development
+        stability: development
+        brief: Bounded failure code emitted on signing failure logs.
+      - id: stage
+        type:
+          members:
+            - id: secrets_missing
+              value: "secrets_missing"
+              brief: "Vendor private key or leaf certificate secret binding is missing."
+              stability: development
+            - id: key_import
+              value: "key_import"
+              brief: "Failed to import the vendor PKCS#8 private key."
+              stability: development
+            - id: vendor_chain
+              value: "vendor_chain"
+              brief: "Vendor certificate chain structure or signatures failed validation."
+              stability: development
+            - id: vendor_identity
+              value: "vendor_identity"
+              brief: "Vendor SPKI or pinned Apple intermediate/root digest did not match policy."
+              stability: development
+            - id: sign
+              value: "sign"
+              brief: "Signing the CSR payload failed."
+              stability: development
+            - id: self_verify
+              value: "self_verify"
+              brief: "Self-verification of the signature or decoded plist failed."
+              stability: development
+            - id: artifact
+              value: "artifact"
+              brief: "Constructing or decoding the signed plist artifact failed."
+              stability: development
+            - id: audit_insert
+              value: "audit_insert"
+              brief: "Inserting the immutable signing audit row into D1 failed."
+              stability: development
+        stability: development
+        brief: Closed set of stages a signing failure is attributed to.
+      - id: key
+        type: string
+        stability: development
+        brief: R2 object key written by the daily registry backup.
+        examples: ["backups/2026-12-06.json"]
+      - id: sha256
+        type: string
+        stability: development
+        brief: Lowercase hex SHA-256 digest of the serialised registry backup payload.
+        examples: ["cba40f565d0b587554c43e9d95c82b9c2d27eb5b40d99f58585d1293b0f92596"]
+      - id: counts
+        type: string
+        stability: development
+        brief: Serialised row counts object (customers, credentials, audits) logged on registry backup completion.
+        examples: ['{"customers":7,"credentials":10,"audits":4}']

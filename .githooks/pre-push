@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The fast local tier: format, lint, typecheck and unit tests. See `just check-fast`.
+# Skip it only with git's own `git push --no-verify`.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+if ! just check-fast </dev/null; then
+  echo "pre-push: just check-fast failed; run 'just check-fast </dev/null' to see the failure" >&2
+  exit 1
+fi

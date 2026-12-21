@@ -1,0 +1,74 @@
+groups:
+  - id: span.http.server
+    type: span
+    span_kind: server
+    stability: development
+    brief: "Inbound HTTP request handled by the Worker (`<METHOD> <PATH>`)."
+    attributes:
+      - ref: http.request.method
+        requirement_level: required
+      - ref: url.path
+        requirement_level: required
+      - ref: url.scheme
+        requirement_level: required
+      - ref: server.address
+        requirement_level: required
+      - ref: http.response.status_code
+        requirement_level:
+          conditionally_required: "when a response arrived"
+
+  - id: span.daily_registry_backup
+    type: span
+    span_kind: server
+    stability: development
+    brief: "Scheduled daily D1 signing-registry backup job (`daily-registry-backup`)."
+    annotations:
+      span_name: "daily-registry-backup"
+    attributes:
+      - ref: faas.trigger
+        requirement_level: required
+
+  - id: span.http.client
+    type: span
+    span_kind: client
+    stability: development
+    brief: "Outbound HTTP fetch traced by tracedFetch (`<METHOD>`), such as Cloudflare Access JWKS retrieval."
+    attributes:
+      - ref: http.request.method
+        requirement_level: required
+      - ref: server.address
+        requirement_level: required
+      - ref: server.port
+        requirement_level: required
+      - ref: url.scheme
+        requirement_level: required
+      - ref: service.peer.name
+        requirement_level: required
+
+  - id: span.d1.query
+    type: span
+    span_kind: client
+    stability: development
+    brief: "Cloudflare D1 query or batch span emitted by instrumentD1 (`<SQL_VERB> <DB>` or `BATCH <DB>`)."
+    attributes:
+      - ref: service.peer.name
+        requirement_level: required
+      - ref: db.system.name
+        requirement_level: required
+      - ref: db.namespace
+        requirement_level: required
+      - ref: db.operation.name
+        requirement_level: required
+
+  - id: span.binding.rpc
+    type: span
+    span_kind: client
+    stability: development
+    brief: "Cloudflare binding call span emitted by instrumentMethod (`<peer> <method>`), such as R2 put."
+    attributes:
+      - ref: service.peer.name
+        requirement_level: required
+      - ref: rpc.system.name
+        requirement_level: required
+      - ref: rpc.method
+        requirement_level: required

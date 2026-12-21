@@ -1,0 +1,95 @@
+name = "brewmdm-signing-service"
+main = "worker/index.ts"
+# Pinned to what the vitest pool's bundled workerd supports, NOT to today. A
+# date newer than the binary makes `just test` fail at runtime startup with
+# ERR_RUNTIME_FAILURE and no mention of the date in the summary, only deep in
+# the workerd stderr. Raise this only alongside a wrangler and
+# vitest-pool-workers bump, and run `just check` before committing it.
+compatibility_date = "2026-08-22"
+
+# This is the default configuration. It names no deployment: no hostname, no
+# database, no Access application and no vendor certificate. The test suite and
+# the bundle dry-run read it as it is. A deployment reads
+# wrangler.production.toml (ignored by Git) instead: copy this file and fill in
+# your own values, or let `just production-config` write it from variables.
+# docs/self-hosting.md describes both. A deploy from this file is refused by
+# the placeholder database id below.
+#
+# tools/render-production-config.ts rewrites the lines that name a deployment
+# and refuses to run if one of them has changed, so change them there too.
+
+# No *.workers.dev origin and no preview URLs. This Worker signs with an MDM
+# vendor certificate, and every route on it is either authenticated by a
+# customer credential or gated by Cloudflare Access. A second, unguarded,
+# indexable origin serving the same code is exactly what must not exist.
+workers_dev = false
+preview_urls = false
+
+# The hostname your control planes call. Uncomment it in
+# wrangler.production.toml and set your own.
+# [[routes]]
+# pattern = "signing.example.com"
+# custom_domain = true
+
+# Logs go to Workers Logs. Traces are exported in code (worker/telemetry.ts)
+# and only when OTLP_EXPORT_ENDPOINT and its authorisation binding are set, so
+# the native trace export stays off or a collector receives every span twice.
+[observability.logs]
+enabled = true
+
+[observability.traces]
+enabled = false
+
+[vars]
+# Anything other than production or test is reported as test.
+DEPLOYMENT_ENVIRONMENT = "production"
+# The Cloudflare Access application that guards /admin: your team origin,
+# exactly as the `iss` claim of its tokens (https, lowercase, no trailing
+# slash), and the application's audience (AUD) tag. While either is empty,
+# every admin route answers 401.
+ADMIN_ACCESS_ISSUER = ""
+ADMIN_ACCESS_AUDIENCE = ""
+# Lowercase hex SHA-256 of your vendor certificate's DER SubjectPublicKeyInfo.
+# It is a pin, not a secret. While it is empty or does not match the
+# certificate secret, /sign answers 503 and signs nothing.
+MDM_VENDOR_SPKI_SHA256 = ""
+# Optional trace export: an OTLP/HTTP base URL. Leave it out to export nothing.
+# OTLP_EXPORT_ENDPOINT = "https://otlp.example.com/otlp"
+
+# Optional, with OTLP_EXPORT_ENDPOINT: a Secrets Store secret holding the full
+# Authorization header value your collector expects, such as "Basic ...".
+# [[secrets_store_secrets]]
+# binding = "OTLP_EXPORT_AUTHORIZATION_STORE"
+# store_id = "<your secrets store id>"
+# secret_name = "OTLP_EXPORT_AUTHORIZATION"
+
+# The verified-customer registry and the per-signing audit log. Apple's MDM
+# vendor terms require both: sign only for customers whose enterprise name and
+# individual contact have been verified, and produce that record on request.
+# Create the database and put its id in wrangler.production.toml.
+[[d1_databases]]
+binding = "REGISTRY"
+database_name = "brewmdm-signing-service"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Daily snapshot of the signing registry into a private R2 bucket. Give the
+# bucket a lifecycle rule that expires backups/ objects after the period you
+# choose.
+[triggers]
+crons = ["0 3 * * *"]
+
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "brewmdm-signing-service-backups"
+
+# Secrets, set with `wrangler secret put` and never committed:
+#   MDM_VENDOR_PRIVATE_KEY_PEM   the vendor signing key, PKCS#8 PEM
+#   MDM_VENDOR_CERT_PEM          the Apple-issued vendor certificate, leaf only
+#   ADMIN_SERVICE_EMAIL          the one identity allowed to use /admin
+#
+# The WWDR G3 intermediate and the Apple root are NOT secrets and are NOT set here.
+# They are static public certificates pinned by SHA-256 in worker/index.ts and held
+# as PEM in worker/apple-chain.ts. Cloudflare caps a text secret binding
+# at 5 KB, 5120 bytes, and a full three-certificate chain is larger, so a single
+# chain secret fails with API error 10054 and no partial write.

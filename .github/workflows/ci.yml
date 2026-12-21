@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  # No `edited`: the checks that read the live pull request run in pr-metadata.yml under their
+  # own required sentinel, so a title or body edit no longer restarts this workflow.
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Both jobs run on the standard GitHub-hosted Ubuntu image, so a pull request from a fork gets the
+# same checks and no private runner is ever asked for. The trusted workflow lint holds each job to
+# that label; see .github/hosted-ci.md. Nothing here deploys, and no job reads a secret.
+
+# A newer revision of a pull request supersedes that pull request's older run. Every other run
+# (a push to main, a manual dispatch) gets its own group, so none is cancelled or replaced.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Install just
+        uses: rknightion/.github/.github/actions/setup-just@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+
+      # `just lint` runs actionlint. Download the pinned release and verify its checksum; the
+      # hosted image carries no copy.
+      - name: Install checksum-verified actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+            --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/actionlint-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint-bin" actionlint
+          echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
+
+      # actionlint hands every `run:` script to shellcheck only when shellcheck is on PATH:
+      # without it those checks are skipped without a word. The hosted image carries it; require it.
+      - name: Verify shellcheck is present
+        run: |
+          set -euo pipefail
+          command -v shellcheck >/dev/null 2>&1 || { echo "::error::shellcheck is missing; actionlint would skip shell checks without it"; exit 1; }
+          shellcheck --version | sed -n 2p
+
+      - name: Install dependencies
+        run: just setup
+
+      - name: Run the gate
+        run: just check
+
+      - name: Check Weaver registry and generated semconv
+        run: just semconv-check </dev/null
+
+  # The one check the main ruleset requires for this workflow. The pull request metadata checks
+  # (acceptance evidence, zizmor, the privacy sweep, the backlog freeze) run in pr-metadata.yml
+  # under their own required sentinel, pr-metadata-success.
+  ci-success:
+    name: ci-success
+    needs: [check]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        env:
+          CHECK: ${{ needs.check.result }}
+        run: |
+          if [ "$CHECK" != "success" ]; then
+            echo "check=$CHECK"
+            exit 1
+          fi

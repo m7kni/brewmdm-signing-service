@@ -1,0 +1,16 @@
+# Weaver Forge config: the telemetry reference in docs/telemetry.md.
+params:
+  namespace: brewmdm_signing_service
+  service_name: brewmdm-signing-service
+
+templates:
+  - template: telemetry.md.j2
+    filter: >-
+      {
+        resource: ([.groups[] | select(.id == ("registry." + $params.namespace + ".resource")) | .attributes[]] | sort_by(.name)),
+        spans: ([.groups[] | select(.type == "span")] | sort_by(.id)),
+        events: ([.groups[] | select(.type == "event")] | sort_by(.name)),
+        attributes: ([.groups[] | select(.type == "attribute_group" and .id == ("registry." + $params.namespace + ".signing_log")) | .attributes[]] | sort_by(.name))
+      }
+    application_mode: single
+    file_name: telemetry.md

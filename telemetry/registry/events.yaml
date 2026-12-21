@@ -1,0 +1,28 @@
+groups:
+  - id: event.brewmdm_signing_service.signing_failed
+    type: event
+    name: signing.failed
+    stability: development
+    brief: "Structured error log emitted when CSR signing fails and the Worker returns HTTP 503 (`console.error(\"signing failed\", { code, stage })`)."
+    annotations:
+      log_message: "signing failed"
+    attributes:
+      - ref: code
+        requirement_level: required
+      - ref: stage
+        requirement_level: required
+
+  - id: event.brewmdm_signing_service.registry_backup_completed
+    type: event
+    name: registry_backup.completed
+    stability: development
+    brief: "Structured log emitted when the daily scheduled D1 registry backup writes to R2 (`console.log(\"registry backup completed\", result)`)."
+    annotations:
+      log_message: "registry backup completed"
+    attributes:
+      - ref: key
+        requirement_level: required
+      - ref: sha256
+        requirement_level: required
+      - ref: counts
+        requirement_level: required

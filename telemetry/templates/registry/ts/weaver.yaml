@@ -1,0 +1,18 @@
+# Weaver Forge config: TypeScript constants for brewmdm-signing-service telemetry.
+# Output is formatted by Biome via `just semconv`.
+params:
+  namespace: brewmdm_signing_service
+  service_name: brewmdm-signing-service
+  service_namespace: brewmdm
+
+templates:
+  - template: semconv.ts.j2
+    filter: >-
+      {
+        attributes: ([.groups[] | .attributes[]?] | unique_by(.name) | sort_by(.name)),
+        custom_enums: ([.groups[] | select(.id == ("registry." + $params.namespace + ".signing_log")) | .attributes[] | select(.type | type == "object" and has("members"))] | unique_by(.name) | sort_by(.name)),
+        named_spans: ([.groups[] | select(.type == "span" and (.annotations.span_name? != null))] | sort_by(.id)),
+        named_events: ([.groups[] | select(.type == "event" and (.annotations.log_message? != null))] | sort_by(.name))
+      }
+    application_mode: single
+    file_name: semconv.ts

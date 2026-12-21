@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+# your own deployment configuration: see docs/self-hosting.md
+wrangler.production.toml
+*.log
+docs/superpowers/
+# codex run artefacts: charters, launch files, run records
+codex/
+
+# loop-pi (pi-subagents writes .pi/subagents/)
+.pi/
+.tools/

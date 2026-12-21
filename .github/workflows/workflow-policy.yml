@@ -1,0 +1,387 @@
+name: Workflow policy
+
+# Require this file from a protected revision as an organisation ruleset workflow.
+# A status check by name alone does not stop a PR replacing its own checker.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-policy:
+    name: Trusted workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: candidate
+          fetch-depth: 2
+
+      # Read Git objects as data. Do not run code in the checkout, discover its
+      # lint configuration, follow links or honour its ignore files.
+      - name: Collect workflows and action manifests from the merge commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          cat > "$RUNNER_TEMP/collect-workflow-policy" <<'SH'
+          ruby -rpsych -rfileutils -ropen3 - <<'RUBY'
+          WORKFLOW = %r{\A\.github/workflows/[^/]+\.ya?ml\z}
+          MANIFESTS = %w[action.yml action.yaml].freeze
+          WAIVER = /#\s*(zizmor|actionlint)\s*:/i
+          # The input is meaningful only for these audited, immutable callees.
+          HOSTED_REUSABLES = %w[
+            rknightion/.github/.github/workflows/ac-evidence.yml@83276a5af512f579d91664ba17762c4d8cfe1319
+            rknightion/.github/.github/workflows/pr-metadata.yml@83276a5af512f579d91664ba17762c4d8cfe1319
+          ].freeze
+
+          def git(*args, missing_ok: false)
+            out, _, status = Open3.capture3('git', '-C', 'candidate', *args)
+            return out if status.success?
+            return nil if missing_ok
+
+            abort "Could not read Git objects (#{args.first})"
+          end
+
+          # Interpret only YAML structure and literal scalars. Do not coerce
+          # `on` to a YAML 1.1 boolean or accept an ambiguous mapping.
+          def value(node)
+            abort 'YAML aliases and explicit tags are not supported by workflow policy' if
+              node.is_a?(Psych::Nodes::Alias) || node.tag
+            case node
+            when Psych::Nodes::Scalar then node.value
+            when Psych::Nodes::Sequence then node.children.map { |child| value(child) }
+            when Psych::Nodes::Mapping
+              keys = {}
+              node.children.each_slice(2).to_h do |key, child|
+                abort 'Expected a scalar YAML key' unless key.is_a?(Psych::Nodes::Scalar)
+                name = value(key)
+                folded = name.downcase
+                abort 'Ambiguous YAML key in workflow or action manifest' if name == '<<' || keys[folded]
+                keys[folded] = true
+                [name, value(child)]
+              end
+            else abort 'Expected YAML data'
+            end
+          end
+
+          def document(data)
+            docs = Psych.parse_stream(data).children
+            abort 'Expected a single YAML mapping' unless docs.size == 1 && docs.first.root.is_a?(Psych::Nodes::Mapping)
+            root = docs.first.root
+            [root, value(root)]
+          end
+
+          def field(node, key)
+            node.children.each_slice(2).find { |name, _| name.value == key }&.last
+          end
+
+          def waiver_scopes(data, syntax, workflow)
+            comments = data.lines(chomp: true).each_with_index.select { |line, _| WAIVER.match?(line) }
+            return [] if comments.empty?
+
+            scopes = {}
+            # Existing exceptions are on a workflow step's single-line uses.
+            # Bind the comment to its workflow triggers and defaults, job,
+            # step position and configuration, not just its text.
+            if jobs = field(syntax, 'jobs')
+              jobs.children.each_slice(2) do |id, job_node|
+                next unless steps = field(job_node, 'steps')
+
+                job = workflow.fetch('jobs').fetch(id.value)
+                steps.children.each_with_index do |step_node, i|
+                  next unless use = field(step_node, 'uses')
+                  next unless use.start_line == use.end_line
+
+                  step = job.fetch('steps').fetch(i)
+                  use_without_pin = step.fetch('uses').sub(/@[0-9a-f]{40}\z/, '@PIN')
+                  scopes[use.start_line] = [workflow.reject { |key| key == 'jobs' }, id.value,
+                                            job.reject { |key| key == 'steps' }, i,
+                                            step.merge('uses' => use_without_pin)]
+                end
+              end
+            end
+            comments.map do |line, i|
+              scope = scopes[i] or abort 'Inline lint exception scope changed'
+              [scope, line.sub(/@[0-9a-f]{40} # v[0-9.]+ /, '@PIN ')]
+            end
+          end
+
+          def check_action_steps(steps, manifests, path)
+            steps.each do |step|
+              ref = step['uses']
+              next unless ref&.strip&.start_with?('./')
+
+              dir = ref.delete_prefix('./')
+              canonical = ref == ref.strip && !dir.include?('\\') &&
+                          dir.split('/', -1).none? { |part| ['', '.', '..'].include?(part) }
+              paths = MANIFESTS.map { |name| dir.empty? ? name : "#{dir}/#{name}" }
+              next if canonical && paths.count { |name| manifests.key?(name) } == 1
+
+              warn "Local action reference #{ref.dump} in #{path.dump}"
+              abort 'Expected exactly one collected local action manifest'
+            end
+          end
+
+          def events(workflow)
+            case trigger = workflow.fetch('on')
+            when Hash then trigger.keys
+            when Array then trigger
+            when String then [trigger]
+            else abort 'Expected literal workflow triggers'
+            end
+          end
+
+          def hosted?(path, id, job, workflows)
+
+            if ref = job['uses']
+              if ref.start_with?('./')
+                # Each workflow_call is checked in its own right, including
+                # further reusable calls, with no caller inputs trusted.
+                callee = workflows[ref.delete_prefix('./')]
+                return callee && events(callee.last).include?('workflow_call')
+              end
+              return HOSTED_REUSABLES.include?(ref) && job.dig('with', 'runs-on') == 'ubuntu-24.04'
+            end
+            job['runs-on'] == 'ubuntu-24.04'
+          end
+
+          base = ENV.fetch('BASE')
+          abort 'Expected the pull request merge commit' unless git('rev-parse', 'HEAD^1').strip == base
+          workflows = {}
+          manifests = {}
+          git('ls-tree', '-rz', 'HEAD').split("\0").each do |entry|
+            info, path = entry.split("\t", 2)
+            workflow = WORKFLOW.match?(path)
+            next unless workflow || MANIFESTS.include?(File.basename(path))
+
+            mode, kind, oid = info.split
+            abort 'Workflow and action manifests must be regular files' unless
+              %w[100644 100755].include?(mode) && kind == 'blob'
+            data = git('cat-file', 'blob', oid)
+            syntax, parsed = document(data)
+            (workflow ? workflows : manifests)[path] = [syntax, parsed]
+            if (current = waiver_scopes(data, syntax, parsed)).any?
+              old = git('show', "#{base}:#{path}", missing_ok: true)
+              previous = old ? waiver_scopes(old, *document(old)) : []
+              current.each do |scope|
+                index = previous.index(scope)
+                unless index
+                  warn "Lint waiver in #{path.dump} needs a separate policy change"
+                  abort 'Inline lint exception scope changed'
+                end
+                previous.delete_at(index)
+              end
+            end
+            dest = File.join('audit', path)
+            FileUtils.mkdir_p(File.dirname(dest))
+            File.binwrite(dest, data)
+          end
+
+          manifests.each do |path, (_, action)|
+            check_action_steps(action.dig('runs', 'steps') || [], manifests, path)
+          end
+          workflows.each do |path, (_, workflow)|
+            # Only push, scheduled and manual workflows are exempt. For
+            # example, issue comments and workflow_run can follow a PR too.
+            triggers = events(workflow)
+            needs_hosted = triggers.empty? || !(triggers - %w[push schedule workflow_dispatch]).empty?
+            workflow.fetch('jobs').each do |id, job|
+              check_action_steps(job.fetch('steps', []), manifests, path)
+              next unless needs_hosted && !hosted?(path, id, job, workflows)
+
+              warn "Workflow job #{id.dump} in #{path.dump}"
+              abort 'Expected an approved GitHub-hosted runner'
+            end
+          end
+          File.binwrite('audit/.github/actionlint.yaml', git('show', "#{base}:.github/actionlint.yaml"))
+          RUBY
+          SH
+          bash "$RUNNER_TEMP/collect-workflow-policy"
+
+      - name: Run actionlint with the base runner policy
+        working-directory: audit
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # actionlint resolves local actions only inside a Git project. Give
+          # the filtered manifests a fresh root, never the checkout's Git data.
+          git init --quiet --template=
+          "$RUNNER_TEMP/actionlint" -config-file .github/actionlint.yaml .github/workflows/*
+
+      - name: Set the reusable checker's hash-pin policy
+        run: |
+          cat > policy.yml <<'YAML'
+          rules:
+            unpinned-uses:
+              config:
+                policies:
+                  '*': hash-pin
+            # Match the pinned metadata reusable. Its actionlint version supports
+            # workspace-relative local actions but not the newer self syntax.
+            self-repository:
+              disable: true
+          YAML
+
+      - name: Run enforcing zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          inputs: audit
+          strict-collection: true
+          config: policy.yml
+          advanced-security: false
+          annotations: true
+
+      # Run after collection so neither linter sees the deliberately invalid
+      # fixture as part of the candidate. Never execute the fixture action.
+      - name: Prove actionlint rejects undeclared local action inputs
+        if: ${{ !cancelled() }}
+        working-directory: audit
+        run: |
+          fixture=$(mktemp -d ./lint-fixture.XXXXXX)
+          caller=$(mktemp .github/workflows/lint-fixture.XXXXXX.yml)
+          cat > "$fixture/action.yml" <<'YAML'
+          name: Fixture
+          description: Accept one input
+          inputs:
+            declared:
+              description: Fixture value
+              required: false
+          runs:
+            using: composite
+            steps:
+              - shell: bash
+                run: 'true'
+          YAML
+          cat > "$caller" <<YAML
+          on: push
+          jobs:
+            fixture:
+              runs-on: ubuntu-24.04
+              steps:
+                - uses: $fixture
+                  with:
+                    undeclared-fixture-input: example
+          YAML
+          if output=$("$RUNNER_TEMP/actionlint" -no-color -config-file .github/actionlint.yaml "$caller" 2>&1); then
+            echo 'actionlint accepted an undeclared local action input' >&2
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -F 'undeclared-fixture-input' <<< "$output" | grep -F '[action]'
+
+      - name: Prove independent pull request workflow policy
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -I - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+
+          collector = Path(os.environ['RUNNER_TEMP']) / 'collect-workflow-policy'
+          workflow = '.github/workflows/example.yml'
+          ci = '.github/workflows/ci.yml'
+          action = 'fixtures/tool/action.yaml'
+          caller = '''on: [push, pull_request]
+          jobs:
+            verify:
+              runs-on: ubuntu-24.04
+              steps:
+                - uses: ./fixtures/tool
+          '''
+          manifest = '''name: Fixture
+          description: Synthetic composite
+          runs:
+            using: composite
+            steps:
+              - shell: bash
+                run: 'true'
+          '''
+          # Keep synthetic comments out of the workflow's own waiver scan.
+          waiver = '# ' + 'zizmor: ignore[cache-poisoning] synthetic fixture'
+          waived_step = f"      - uses: actions/cache@{'1' * 40} # v1.0.0 {waiver}"
+          waived = caller.replace('      - uses: ./fixtures/tool', waived_step)
+          repinned = waived.replace('1' * 40, '2' * 40).replace('v1.0.0', 'v1.0.1')
+          legacy = caller.replace('[push, pull_request]', 'push').replace('ubuntu-24.04', 'fixture-runner')
+          reused = '''on: pull_request
+          jobs:
+            verify:
+              uses: ./.github/workflows/called.yml
+          '''
+          called = legacy.replace('on: push', 'on: workflow_call')
+          unapproved = reused.replace('./.github/workflows/called.yml',
+                                       'example/ci/.github/workflows/check.yml@' + '1' * 40)
+          unapproved += '    with:\n      runs-on: ubuntu-24.04\n'
+          fixtures = [
+              ('resolved local action', {workflow: caller, action: manifest}, {}, None),
+              ('missing local action', {workflow: caller}, {}, 'Expected exactly one collected local action manifest'),
+              ('ambiguous local action', {workflow: caller, action: manifest,
+                                          'fixtures/tool/action.yml': manifest}, {},
+               'Expected exactly one collected local action manifest'),
+              ('nested local action', {workflow: caller, action: manifest.replace(
+                  "- shell: bash\n      run: 'true'", '- uses: ./fixtures/missing')}, {},
+               'Expected exactly one collected local action manifest'),
+              ('push-only runner', {workflow: legacy, action: manifest}, {}, None),
+              ('extra pull request workflow', {workflow: caller.replace('ubuntu-24.04', 'fixture-runner'),
+                                              action: manifest}, {}, 'Expected an approved GitHub-hosted runner'),
+              ('local reusable runner', {workflow: reused, '.github/workflows/called.yml': called,
+                                         action: manifest}, {}, 'Expected an approved GitHub-hosted runner'),
+              ('unapproved remote reusable', {workflow: unapproved}, {}, 'Expected an approved GitHub-hosted runner'),
+              ('waiver dependency repin', {workflow: waived}, {workflow: repinned}, None),
+              ('waiver trigger move', {workflow: waived},
+               {workflow: waived.replace('[push, pull_request]', 'pull_request_target')},
+               'Inline lint exception scope changed'),
+              ('waiver job move', {workflow: waived}, {workflow: waived.replace('verify:', 'other:')},
+               'Inline lint exception scope changed'),
+              ('waiver step move', {workflow: waived}, {workflow: waived.replace(waived_step,
+                   "      - run: 'true'\n" + waived_step)}, 'Inline lint exception scope changed'),
+          ]
+
+          failures = []
+          for label, files, changes, expected in fixtures:
+              with tempfile.TemporaryDirectory() as tmp:
+                  root = Path(tmp)
+                  candidate = root / 'candidate'
+                  candidate.mkdir()
+
+                  def git(*args):
+                      return subprocess.check_output(['git', '-C', candidate, *args], text=True).strip()
+
+                  def write_files(paths):
+                      for name, data in paths.items():
+                          path = candidate / name
+                          path.parent.mkdir(parents=True, exist_ok=True)
+                          path.write_text(data, encoding='utf-8')
+                      git('add', '--', '.github', *(['fixtures'] if (candidate / 'fixtures').exists() else []))
+
+                  git('init', '--quiet', '--template=')
+                  git('config', 'user.name', 'Workflow Fixture')
+                  git('config', 'user.email', 'fixture@example.invalid')
+                  write_files({**files, '.github/actionlint.yaml': '{}\n'})
+                  git('commit', '--quiet', '-m', 'Fixture base')
+                  base = git('rev-parse', 'HEAD')
+                  write_files(changes)
+                  tree = git('write-tree')
+                  head = git('commit-tree', tree, '-p', base, '-m', 'Fixture head')
+                  merge = git('commit-tree', tree, '-p', base, '-p', head, '-m', 'Fixture merge')
+                  git('reset', '--quiet', '--soft', merge)
+                  result = subprocess.run(['bash', collector], cwd=root, env={**os.environ, 'BASE': base},
+                                          text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              if expected is None and result.returncode != 0:
+                  failures.append(f'{label}: expected policy acceptance\n{result.stdout}')
+              elif expected and result.returncode == 0:
+                  failures.append(f'{label}: expected policy rejection: {expected}')
+              elif expected and expected not in result.stdout.splitlines():
+                  failures.append(f'{label}: wrong policy rejection; expected {expected}\n{result.stdout}')
+              else:
+                  print(f'{label}: passed')
+          if failures:
+              raise SystemExit('\n'.join(failures))
+          PY

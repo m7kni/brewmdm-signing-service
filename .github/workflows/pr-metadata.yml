@@ -1,0 +1,97 @@
+name: PR metadata
+
+# Pull request metadata checks, kept apart from the heavy CI workflow so that
+# they do not hold up the heavy jobs. There is no `edited` trigger: a changed pull request body
+# is checked on the next push or by re-running the workflow. The required-check sentinel is
+# pr-metadata-success. The workflow name must differ from the heavy workflow's
+# because the hub reusables key their own cancellation groups on github.workflow.
+run-name: PR ${{ github.event.pull_request.number }} metadata
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+# Distinct from the hub reusables' own groups (ac-evidence-... and pr-metadata-...).
+concurrency:
+  group: pr-meta-caller-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  hosted-routes:
+    name: Verify hosted runner routes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The deploy never runs for a pull request, but its job is held to the same hosted label:
+      # a public repository has no private runner to give it.
+      - name: Check direct and reusable runner selections
+        run: |
+          ruby -ryaml - <<'RUBY'
+          %w[ci deploy pr-metadata].each do |workflow|
+            jobs = YAML.safe_load_file(".github/workflows/#{workflow}.yml").fetch('jobs')
+            jobs.each do |id, job|
+              label = job.key?('uses') ? job.fetch('with').fetch('runs-on') : job.fetch('runs-on')
+              ok = label == 'ubuntu-24.04'
+              abort "#{workflow}/#{id}: expected a standard GitHub-hosted runner" unless ok
+            end
+          end
+          RUBY
+
+  # Every pull request closes issues with an evidence row per acceptance
+  # criterion, references an issue or says "Task: none, <reason>".
+  # Renovate's prFooter supplies that line on dependency PRs.
+  # The job id stays ac-evidence: the tracker reads the check run named
+  # "ac-evidence / Acceptance evidence".
+  ac-evidence:
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+    with:
+      enforce-all-prs: true
+      runs-on: ubuntu-24.04
+
+  # The shared pr-metadata job runs the privacy sweep, zizmor (enforce) and the frozen backlog
+  # check; any finding fails the pull request. actionlint runs in ci.yml through `just lint`.
+  pr-metadata:
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: rknightion/.github/.github/workflows/pr-metadata.yml@83276a5af512f579d91664ba17762c4d8cfe1319 # v1.52.3
+    with:
+      runs-on: ubuntu-24.04
+      check-backlog: true
+      check-acceptance: false
+      check-privacy: true
+      check-actionlint: false
+      check-zizmor: true
+      skip-docs-only-lint: false
+
+  # The metadata check a ruleset can require. Every job must succeed; a skipped
+  # or cancelled dependency fails it.
+  pr-metadata-success:
+    name: pr-metadata-success
+    needs: [hosted-routes, ac-evidence, pr-metadata]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every job to succeed
+        env:
+          ROUTES: ${{ needs.hosted-routes.result }}
+          EVIDENCE: ${{ needs.ac-evidence.result }}
+          METADATA: ${{ needs.pr-metadata.result }}
+        run: |
+          if [ "$ROUTES" != "success" ] || [ "$EVIDENCE" != "success" ] || [ "$METADATA" != "success" ]; then
+            echo "routes=$ROUTES evidence=$EVIDENCE metadata=$METADATA (all must succeed)"
+            exit 1
+          fi

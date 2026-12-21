@@ -1,0 +1,306 @@
+# Run your own signing service
+
+This guide takes you from a checkout of this repository to a signing service that your own BrewMDM
+control planes can call. It covers what Apple and Cloudflare must give you first, every value and
+secret the service reads, and how to check the result.
+
+The repository ships no certificate, no key and no deployment configuration. You supply all three.
+
+You can deploy by hand from your workstation, which is what most of this guide describes, or let
+the repository's workflow deploy for you. [Deploy from the workflow](#deploy-from-the-workflow)
+covers the second way. Both read the same settings.
+
+## Who may run a signing service
+
+You need an MDM vendor CSR signing certificate that Apple issued to your organisation. Apple's page
+on the [MDM vendor CSR signing certificate](https://developer.apple.com/help/account/certificates/mdm-vendor-csr-signing-certificate)
+says who may ask for one. Apple decides each request. BrewMDM cannot obtain a certificate for you
+and cannot lend you its own.
+
+The Apple Developer Program License Agreement sets the rules for the certificate. These are the
+points that decide how you run the service. The agreement controls if this page and the agreement
+differ.
+
+- You may sign only for customers whose enterprise name and individual contact you have verified,
+  and you must give that record to Apple on request. The service refuses to sign without a
+  verified-customer record and writes an audit row for every signing, but it does not verify
+  anyone. Verifying each customer is your duty.
+- If the service signs only for your own organisation, you are the customer. Record your own
+  organisation and contact before you issue yourself a credential.
+- Keep the vendor certificate and its private key inside the service. Do not give either to a
+  control plane, a customer or a reseller, and do not place either in a product, image or bundle.
+- Never generate or handle a customer's push private key. The control plane keeps it and sends
+  only the certificate signing request (CSR).
+- Apple may revoke a vendor certificate. Plan for what your customers do if that happens.
+
+## What you need
+
+| Item | Where it comes from |
+| --- | --- |
+| Vendor certificate, leaf only, PEM | Apple, for your organisation |
+| Its private key, RSA, unencrypted PKCS#8 PEM (the first line names `PRIVATE KEY`, with no `RSA` before it) | You generated it with the request to Apple |
+| A Cloudflare account with Workers, D1, R2 and Zero Trust (Access) | Cloudflare |
+| A hostname on a zone in that account, such as `signing.example.com` | You |
+| One dedicated, non-personal admin identity in the identity provider behind Access | Your identity provider |
+| A secret store for the recovery copy of the certificate and key | You |
+| Node 26, `just` and a checkout of this repository | Your workstation or pipeline |
+
+The service builds the certificate chain from your leaf and two public Apple certificates held in
+source: the Worldwide Developer Relations G3 intermediate and the Apple Root CA. Check that your
+certificate was issued by that intermediate:
+
+```sh
+openssl x509 -in vendor-certificate.pem -noout -issuer
+```
+
+The issuer must be `Apple Worldwide Developer Relations Certification Authority` with `OU=G3`. A
+certificate from another intermediate is refused at signing time with the stage `vendor_chain`,
+and nothing is signed.
+
+If the first line of your key file names `RSA PRIVATE KEY`, convert it. The command writes an
+unencrypted key, so write it only to storage you trust and remove it when the secret is placed:
+
+```sh
+openssl pkcs8 -topk8 -nocrypt -in vendor-key.pem -out vendor-key.pkcs8.pem
+```
+
+## Create the Cloudflare resources
+
+Install the toolchain and sign in to Cloudflare:
+
+```sh
+just setup
+npx wrangler login
+```
+
+Create the registry database and the backup bucket. Keep the `database_id` that the first command
+prints.
+
+```sh
+npx wrangler d1 create brewmdm-signing-service
+npx wrangler r2 bucket create brewmdm-signing-service-backups
+```
+
+Give the bucket a lifecycle rule that expires objects under `backups/` after the period you choose.
+Without one, a daily snapshot is kept for ever. A snapshot holds customer names, contacts and
+credential digests, so keep the bucket private.
+
+## Protect the admin route
+
+The admin page and its API manage verified customers and credentials. Cloudflare Access guards
+them, and the Worker checks the Access token again itself.
+
+1. In Zero Trust, add a self-hosted Access application for your hostname with the path `admin`, so
+   that it covers `/admin` and everything below it.
+2. Give it one policy that allows exactly one identity: the dedicated admin identity. Do not allow
+   a group, a domain or a second identity.
+3. Note the team origin, such as `https://<team>.cloudflareaccess.com`, and the application's
+   audience (AUD) tag.
+
+## Write your configuration
+
+The default `wrangler.toml` names no deployment, and the tests hold it that way. Copy it and edit
+the copy. Git ignores `wrangler.production.toml`.
+
+```sh
+cp wrangler.toml wrangler.production.toml
+```
+
+Compute the pin of your vendor certificate. It is the SHA-256 of the certificate's public key, in
+lowercase hex. It is not a secret.
+
+```sh
+openssl x509 -in vendor-certificate.pem -pubkey -noout \
+  | openssl pkey -pubin -outform DER \
+  | openssl dgst -sha256
+```
+
+Set these in `wrangler.production.toml`:
+
+| Setting | Value | If it is wrong or empty |
+| --- | --- | --- |
+| `[[routes]]` `pattern` | Your hostname. Uncomment the block | The Worker has no address |
+| `database_id` | The id `wrangler d1 create` printed | The deploy is refused |
+| `bucket_name` | Your backup bucket | The daily backup fails |
+| `ADMIN_ACCESS_ISSUER` | Your team origin: `https`, lowercase, no trailing slash | Every admin route answers `401` |
+| `ADMIN_ACCESS_AUDIENCE` | The Access application's audience tag | Every admin route answers `401` |
+| `MDM_VENDOR_SPKI_SHA256` | The 64 hex characters of the pin | `/sign` answers `503` and signs nothing |
+| `OTLP_EXPORT_ENDPOINT` | Optional. An OTLP/HTTP base URL for traces | No traces are exported |
+
+Leave `workers_dev` and `preview_urls` set to `false`. A second origin for the same Worker would
+sit outside Access and outside any rule you put on your hostname.
+
+## Deploy
+
+Apply the registry schema, then deploy. Both recipes read `wrangler.production.toml`.
+
+```sh
+just db-migrate
+just deploy
+```
+
+Place the three secrets. Each command reads the value from standard input, so nothing reaches the
+command line. Where you can, pipe the value straight from your secret store instead of a file.
+
+```sh
+npx wrangler secret put MDM_VENDOR_CERT_PEM --config wrangler.production.toml < vendor-certificate.pem
+npx wrangler secret put MDM_VENDOR_PRIVATE_KEY_PEM --config wrangler.production.toml < vendor-key.pkcs8.pem
+npx wrangler secret put ADMIN_SERVICE_EMAIL --config wrangler.production.toml < admin-identity.txt
+```
+
+`admin-identity.txt` holds the exact `email` claim of the admin identity's Access token, in the same
+case, with no space or line break after it. `printf '%s' 'signing-admin@example.com' > admin-identity.txt`
+writes such a file. If the value does not match the claim exactly, every admin route answers `401`.
+
+Put the same certificate and key in your secret store as the recovery copy, and record the public
+key fingerprint. [Custody, rotation and recovery](key-custody-runbook.md) explains why there are
+two copies and how to rotate them.
+
+## Deploy from the workflow
+
+This part is optional. Skip it if you deploy by hand.
+
+The repository holds one deploy workflow, `.github/workflows/deploy.yml`. It runs when `main`
+changes and when you start it by hand from `main`. It never runs for a pull request. It applies
+the registry schema and then deploys, as `just db-migrate` and `just deploy` do.
+
+The workflow names no deployment. It reads every value from the variables of the repository it
+runs in, and it writes `wrangler.production.toml` from them at run time. With a required variable
+missing or malformed, the first step fails, names the variable and deploys nothing. That is what
+happens in a fork or a copy until you set them.
+
+If you deploy by hand, turn the workflow off in your copy, or it fails on every change to `main`:
+
+```sh
+gh workflow disable deploy.yml
+```
+
+The workflow stores no secret in GitHub. To use it as it is, you need:
+
+- Your own copy of this repository, where you control the Actions variables.
+- An OpenBao server with a KV version 2 mount named `secret`. One record in it holds the keys
+  `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token must be able to deploy the Worker
+  and apply D1 migrations in your account, and no more.
+- A JWT role for GitHub Actions on that server's `gha` auth method. Bind it to your repository, to
+  `refs/heads/main`, to the workflow file and to GitHub-hosted runners, and give it a policy that
+  reads that one record only.
+- A Tailscale network that reaches the OpenBao server, with a federated identity that lets a
+  GitHub Actions job from your account join as a node tagged `tag:gha`.
+
+If you keep the deploy credential somewhere else, replace the step named "Read the deploy
+credential from OpenBao" with one that exports the same two environment variables. Nothing else in
+the workflow changes.
+
+Set these as Actions variables on the repository. They are identifiers, not secrets.
+
+| Variable | Value |
+| --- | --- |
+| `TS_WIF_CLIENT_ID` | Client id of the Tailscale federated identity |
+| `TS_WIF_AUDIENCE` | Audience of the Tailscale federated identity |
+| `SIGNING_DEPLOY_BAO_ADDR` | The OpenBao address: `https`, host only |
+| `SIGNING_DEPLOY_BAO_ROLE` | The JWT role the workflow logs in as |
+| `SIGNING_DEPLOY_BAO_PATH` | Path of the record in the `secret` mount, without `data/` |
+| `SIGNING_WORKER_NAME` | Name of the Worker. Keep the name of a Worker you already run, or a new one is created without your secrets |
+| `SIGNING_ROUTE` | Your hostname, such as `signing.example.com` |
+| `SIGNING_D1_DATABASE_NAME` | Name of the registry database |
+| `SIGNING_D1_DATABASE_ID` | Its id |
+| `SIGNING_R2_BUCKET` | Name of the backup bucket |
+| `ADMIN_ACCESS_ISSUER` | As in [Write your configuration](#write-your-configuration) |
+| `ADMIN_ACCESS_AUDIENCE` | As above |
+| `MDM_VENDOR_SPKI_SHA256` | As above |
+
+These are optional. Set all three of the trace export variables or none.
+
+| Variable | Value |
+| --- | --- |
+| `SIGNING_LOG_DESTINATION` | Name of a Workers Logs destination. Without it, logs stay in Workers Logs |
+| `SIGNING_OTLP_ENDPOINT` | OTLP/HTTP base URL for traces |
+| `SIGNING_SECRETS_STORE_ID` | Id of the Secrets Store that holds the collector's authorisation |
+| `SIGNING_OTLP_SECRET_NAME` | Name of that secret in the store |
+
+The workflow never places the three Worker secrets. Place them by hand as in [Deploy](#deploy),
+after the first run has created the Worker. Until they are set, `/sign` answers `503`.
+
+The same variables work on a workstation. Export them and run `just production-config` to write
+`wrangler.production.toml`, then deploy by hand.
+
+The log of a workflow run shows the variable values and the bindings that `wrangler` lists. In a
+public repository, that log is public. None of the values is a secret. If you would still rather
+not publish them, keep your copy private or deploy by hand.
+
+## Check the service
+
+1. `curl -fsS https://signing.example.com/health` answers
+   `{"status":"ok","vendor_certificate":"healthy"}`. `missing` or `invalid` means the certificate
+   secret is absent or is not a PEM certificate.
+2. Open `https://signing.example.com/admin` as the admin identity. Then try another identity and
+   confirm that it is refused.
+3. On the admin page, record a verified customer and issue a credential. The credential is shown
+   once. The registry keeps only its digest.
+4. Sign a throwaway request. Put the credential in a header file so that it does not reach the
+   command line:
+
+```sh
+openssl req -new -newkey rsa:2048 -nodes -keyout test.key -subj "/CN=signing test" \
+  -outform DER -out test.csr.der
+printf 'Authorization: Bearer %s\n' "$(cat credential.txt)" > signing-headers.txt
+curl -fsS -X POST https://signing.example.com/sign \
+  -H @signing-headers.txt \
+  -H "Content-Type: application/pkcs10" \
+  --data-binary @test.csr.der \
+  -o signed-request.b64
+```
+
+The answer is an upload file for the Apple Push Certificates Portal, not a push certificate. The
+[README](../README.md#verify-the-signed-package) says how to verify it offline. Each successful
+signing writes one audit row and counts towards the credential's quota of 5 signings in any 24
+hours.
+
+The BrewMDM control plane repository holds a conformance test for this contract. Its self-hosting
+guide gives the command. Run it against your endpoint before you point a control plane at it.
+
+## Connect a control plane
+
+In the control plane's console, an Owner saves your endpoint, `https://signing.example.com/sign`,
+as the push certificate signing endpoint under **Settings, Features**. The control plane reads the
+credential from the file its own self-hosting guide names. Issue one credential for each control
+plane, so that you can revoke one without the others.
+
+## The signing call
+
+| Part | Value |
+| --- | --- |
+| Method and path | `POST /sign` |
+| `Content-Type` | `application/pkcs10` |
+| `Authorization` | `Bearer bmv1.<id>.<secret>`, as the admin page issued it |
+| Body | A DER PKCS#10 request with an RSA 2048 key, signed with SHA-256, at most 16384 bytes |
+
+| Answer | Meaning |
+| --- | --- |
+| `200`, `text/plain` | One line of base64, at most 65536 bytes: the upload file |
+| `400` | The body is not an acceptable certificate request |
+| `401` | The credential is unknown, revoked, expired or used up, or the customer is revoked |
+| `404` | Another method or content type |
+| `429` | The credential has reached its signing quota for the window |
+| `503` | The service could not sign. The log line `signing failed` names the stage |
+
+## Limit who can reach it
+
+Every caller of `/sign` needs a credential, and each credential has a quota. That limits what a
+stolen credential can do. It does not limit how often anyone can call. Add a rate limiting rule
+for `/sign` on your hostname. If your control planes call from known addresses, allow only those.
+
+## Operate it
+
+- **Expiry.** `GET /health` reports `warning` in the last 30 days of the vendor certificate and
+  `expired` after it. Alert on the body, not only on the status code.
+- **Failures.** A `503` from `/sign` logs `signing failed` with a `stage`. The
+  [telemetry reference](telemetry.md) lists the stages. `vendor_identity` also covers a pin that is
+  empty or malformed. `secrets_missing` means the certificate or key secret is not set.
+- **Backups.** A daily job writes `backups/YYYY-MM-DD.json` to the bucket. `POST /admin/api/backup`
+  does the same on demand, and `just db-export <path>` writes a SQL export to a local file.
+- **Audit.** `GET /admin/api/audits` returns every signing. Audit rows cannot be changed or deleted.
+- **Updates.** Pull the new revision, compare `wrangler.toml` with your copy, then run
+  `just db-migrate` and `just deploy`. Apply the schema before the code. With the workflow, a
+  change to `main` does both.
+- **Rotation and recovery.** See [custody, rotation and recovery](key-custody-runbook.md).
