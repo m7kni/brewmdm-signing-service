@@ -401,7 +401,11 @@ it("validates the admin JWT, requires the exact identity and guards mutations", 
   const serviceEmail = "signing-admin@example.test";
   const otherEmail = "different-service@example.test";
   const origin = "https://signing.example.test";
-  const access = { issuer: "https://access.example.test", audience: "signing-admin-test" };
+  // An issuer of its own: the Worker keeps each issuer's keys between requests.
+  const access = {
+    issuer: "https://access-identity.example.test",
+    audience: "signing-admin-test",
+  };
   const registry = { REGISTRY: env.REGISTRY };
   const bindings = { ...registry, ADMIN_SERVICE_EMAIL: serviceEmail };
   const run = (request: Request, config: SigningEnv) =>
@@ -793,7 +797,11 @@ it("enforces credential expiry, max_uses, rolling signing quota and atomic races
 it("enforces Attachment 10 eligibility metadata, credential options and authenticated digest-free export", async () => {
   const serviceEmail = "signing-admin@example.test";
   const origin = "https://signing.example.test";
-  const access = { issuer: "https://access.example.test", audience: "signing-admin-test" };
+  // An issuer of its own: the Worker keeps each issuer's keys between requests.
+  const access = {
+    issuer: "https://access-export.example.test",
+    audience: "signing-admin-test",
+  };
   const bindings: SigningEnv = { REGISTRY: env.REGISTRY, ADMIN_SERVICE_EMAIL: serviceEmail };
   const run = (request: Request, config: SigningEnv = bindings) =>
     admin(request, config, new URL(request.url).pathname, access);
@@ -932,7 +940,11 @@ it("enforces Attachment 10 eligibility metadata, credential options and authenti
 it("writes a checksummed daily registry backup to R2 via scheduled cron and authenticated admin trigger", async () => {
   const serviceEmail = "signing-admin@example.test";
   const origin = "https://signing.example.test";
-  const access = { issuer: "https://access.example.test", audience: "signing-admin-test" };
+  // An issuer of its own: the Worker keeps each issuer's keys between requests.
+  const access = {
+    issuer: "https://access-backup.example.test",
+    audience: "signing-admin-test",
+  };
   if (!env.BACKUPS) throw new Error("expected BACKUPS binding in test environment");
   const bindings: SigningEnv = {
     REGISTRY: env.REGISTRY,

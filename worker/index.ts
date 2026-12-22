@@ -29,6 +29,7 @@ import {
   KeyUsageFlags,
   Pkcs10CertificateRequest,
 } from "@peculiar/x509";
+import { accessKey } from "./access-keys";
 import { adminPage, readRegistry } from "./admin-page";
 import { APPLE_ROOT_CA_PEM, APPLE_WWDR_G3_PEM, vendorCertificateChain } from "./apple-chain";
 import { escapeXml } from "./escape";
@@ -771,32 +772,8 @@ async function accessClaims(
       unknown
     >;
     if (header.alg !== "RS256" || typeof header.kid !== "string") return null;
-    const keysResponse = await fetcher(`${trust.issuer}/cdn-cgi/access/certs`, {
-      signal: AbortSignal.timeout(5_000),
-      cf: { cacheTtl: 300, cacheEverything: true },
-    });
-    if (!keysResponse.ok) return null;
-    const keys = (await keysResponse.json()) as { keys?: Array<JsonWebKey & { kid?: string }> };
-    const key = keys.keys?.find(
-      (candidate) => candidate.kid === header.kid && candidate.kty === "RSA",
-    );
-    if (!key) return null;
-    const publicKey = await crypto.subtle.importKey(
-      "jwk",
-      key,
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-      false,
-      ["verify"],
-    );
-    if (
-      !(await crypto.subtle.verify(
-        "RSASSA-PKCS1-v1_5",
-        publicKey,
-        decodeBase64Url(parts[2] as string),
-        encoder.encode(`${parts[0]}.${parts[1]}`),
-      ))
-    )
-      return null;
+    // The claims decide nothing until the signature is checked below. Reading them first means that a
+    // stale or foreign token never causes a key fetch.
     const now = Math.floor(Date.now() / 1000);
     const audience = claims.aud;
     if (
@@ -810,6 +787,17 @@ async function accessClaims(
       claims.exp <= now ||
       (typeof claims.nbf === "number" && claims.nbf > now) ||
       (typeof claims.iat === "number" && claims.iat > now + 60)
+    )
+      return null;
+    const publicKey = await accessKey(trust.issuer, header.kid, fetcher);
+    if (
+      !publicKey ||
+      !(await crypto.subtle.verify(
+        "RSASSA-PKCS1-v1_5",
+        publicKey,
+        decodeBase64Url(parts[2] as string),
+        encoder.encode(`${parts[0]}.${parts[1]}`),
+      ))
     )
       return null;
     return claims;

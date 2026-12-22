@@ -97,6 +97,9 @@ them, and the Worker checks the Access token again itself.
 3. Note the team origin, such as `https://<team>.cloudflareaccess.com`, and the application's
    audience (AUD) tag.
 
+Access rotates its signing keys by itself, and you have nothing to do when it does. The Worker keeps
+the public keys for 5 minutes, and reads them again when a token names a key it does not have.
+
 ## Write your configuration
 
 The default `wrangler.toml` names no deployment, and the tests hold it that way. Copy it and edit
