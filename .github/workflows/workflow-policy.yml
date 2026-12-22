@@ -31,11 +31,15 @@ jobs:
           WORKFLOW = %r{\A\.github/workflows/[^/]+\.ya?ml\z}
           MANIFESTS = %w[action.yml action.yaml].freeze
           WAIVER = /#\s*(zizmor|actionlint)\s*:/i
-          # The input is meaningful only for these audited, immutable callees.
-          HOSTED_REUSABLES = %w[
-            rknightion/.github/.github/workflows/ac-evidence.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312
-            rknightion/.github/.github/workflows/pr-metadata.yml@463f1ee55cb1cdbcdf7886999a6187634ded6312
-          ].freeze
+          # The runs-on input is meaningful only for these audited callees. List
+          # the Git blob id of each audited version, so a hub release that leaves
+          # the file alone needs no change here.
+          HUB = 'https://github.com/rknightion/.github.git'
+          HUB_CALL = %r{\Arknightion/\.github/(\.github/workflows/([^/@]+))@(.+)\z}
+          AUDITED_WORKFLOWS = {
+            'ac-evidence.yml' => %w[82b4a9f12ec2f2c58d470017861dd7dd0522c7ef 8368f67296b3a94c9cf8f62831c9e3d1564734b2],
+            'pr-metadata.yml' => %w[2f92715ca43a2476eede0abc39b891b50b40d89e]
+          }.freeze
 
           def git(*args, missing_ok: false)
             out, _, status = Open3.capture3('git', '-C', 'candidate', *args)
@@ -134,6 +138,32 @@ jobs:
             end
           end
 
+          # Fetch history without file contents. A fork's commit can be read
+          # through its parent repository, so only commits on main count.
+          def hub_commits
+            @hub_commits ||= begin
+              _, cloned = Open3.capture2e('git', 'clone', '--quiet', '--bare', '--filter=blob:none',
+                                          '--single-branch', '--branch', 'main', HUB, 'hub.git')
+              abort 'Could not read the shared workflow hub' unless cloned.success?
+              commits, listed = Open3.capture2('git', '-C', 'hub.git', 'rev-list', 'main')
+              abort 'Could not read the shared workflow hub' unless listed.success?
+              commits.split
+            end
+          end
+
+          def audited?(ref)
+            _, file, name, pin = HUB_CALL.match(ref).to_a
+            return false unless blobs = AUDITED_WORKFLOWS[name]
+
+            abort "Shared workflow #{name} must be pinned to a full commit" unless /\A[0-9a-f]{40}\z/.match?(pin)
+            abort "Shared workflow #{name} is pinned to a commit outside the hub's main branch" unless
+              hub_commits.include?(pin)
+            blob, = Open3.capture2('git', '-C', 'hub.git', 'rev-parse', '--verify', '--quiet', "#{pin}:#{file}")
+            return true if blobs.include?(blob.strip)
+
+            abort "Shared workflow #{name} changed at the pinned commit and needs a new audit"
+          end
+
           def hosted?(path, id, job, workflows)
 
             if ref = job['uses']
@@ -143,7 +173,7 @@ jobs:
                 callee = workflows[ref.delete_prefix('./')]
                 return callee && events(callee.last).include?('workflow_call')
               end
-              return HOSTED_REUSABLES.include?(ref) && job.dig('with', 'runs-on') == 'ubuntu-24.04'
+              return job.dig('with', 'runs-on') == 'ubuntu-24.04' && audited?(ref)
             end
             job['runs-on'] == 'ubuntu-24.04'
           end
