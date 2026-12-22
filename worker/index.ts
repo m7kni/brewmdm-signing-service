@@ -32,6 +32,7 @@ import {
 import { adminPage, readRegistry } from "./admin-page";
 import { APPLE_ROOT_CA_PEM, APPLE_WWDR_G3_PEM, vendorCertificateChain } from "./apple-chain";
 import { escapeXml } from "./escape";
+import { listRecords, parseCursor, type RegistryTable, readAllRecords } from "./registry";
 
 export type SigningPolicy = {
   vendorSPKI: string;
@@ -92,26 +93,12 @@ export interface SigningEnv extends TelemetryEnv {
 }
 
 type DerNode = { tag: number; start: number; valueStart: number; end: number };
-type Customer = {
-  id: string;
-  enterprise_name: string;
-  contact_name: string;
-  contact_email: string;
-  eligibility_category: string;
-  verification_notes: string;
-  verified_by: string;
-  verified_at: string;
-};
-type Credential = Customer & {
-  credential_id: string;
+type CredentialLimits = {
   credential_digest: string;
   expires_at: string | null;
   max_uses: number | null;
 };
-type PreliminaryResult =
-  | { status: "ok"; credential: Credential }
-  | { status: "unauthorized" }
-  | { status: "rate_limited" };
+type CredentialStatus = "ok" | "unauthorized" | "rate_limited";
 type ParsedCertificate = {
   raw: Uint8Array;
   subject: Uint8Array;
@@ -516,26 +503,30 @@ async function preliminaryCredential(
   nowIso: string,
   windowStartIso: string,
   windowLimit: number,
-): Promise<PreliminaryResult> {
+): Promise<CredentialStatus> {
   const digest = await sha256(encoder.encode(credential.value));
   const result = await env.REGISTRY.prepare(
-    `SELECT sc.id AS credential_id, sc.credential_digest, sc.expires_at, sc.max_uses, vc.id, vc.enterprise_name, vc.contact_name, vc.contact_email, vc.eligibility_category, vc.verification_notes, vc.verified_by, vc.verified_at FROM signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id WHERE sc.id = ? AND sc.revoked_at IS NULL AND vc.revoked_at IS NULL`,
+    "SELECT sc.credential_digest, sc.expires_at, sc.max_uses FROM signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id WHERE sc.id = ? AND sc.revoked_at IS NULL AND vc.revoked_at IS NULL",
   )
     .bind(credential.id)
-    .first<Credential>();
+    .first<CredentialLimits>();
   if (!result || !equal(encoder.encode(digest), encoder.encode(result.credential_digest)))
-    return { status: "unauthorized" };
-  if (result.expires_at !== null && result.expires_at <= nowIso) return { status: "unauthorized" };
-  const usage = await env.REGISTRY.prepare(
-    `SELECT COUNT(*) AS total_uses, COALESCE(SUM(CASE WHEN signed_at >= ? THEN 1 ELSE 0 END), 0) AS window_uses FROM signing_audits WHERE credential_id = ?`,
+    return "unauthorized";
+  if (result.expires_at !== null && result.expires_at <= nowIso) return "unauthorized";
+  if (result.max_uses !== null) {
+    const total = await env.REGISTRY.prepare(
+      "SELECT COUNT(*) AS uses FROM signing_audits WHERE credential_id = ?",
+    )
+      .bind(credential.id)
+      .first<{ uses: number }>();
+    if (Number(total?.uses ?? 0) >= result.max_uses) return "unauthorized";
+  }
+  const recent = await env.REGISTRY.prepare(
+    "SELECT COUNT(*) AS uses FROM signing_audits WHERE credential_id = ? AND signed_at >= ?",
   )
-    .bind(windowStartIso, credential.id)
-    .first<{ total_uses: number; window_uses: number }>();
-  const totalUses = Number(usage?.total_uses ?? 0);
-  const windowUses = Number(usage?.window_uses ?? 0);
-  if (result.max_uses !== null && totalUses >= result.max_uses) return { status: "unauthorized" };
-  if (windowUses >= windowLimit) return { status: "rate_limited" };
-  return { status: "ok", credential: result };
+    .bind(credential.id, windowStartIso)
+    .first<{ uses: number }>();
+  return Number(recent?.uses ?? 0) >= windowLimit ? "rate_limited" : "ok";
 }
 
 function pemCertificateChain(chain: string): string {
@@ -581,8 +572,8 @@ export async function handleSigningRequest(
     new Date(checkMs - windowMs).toISOString(),
     windowLimit,
   );
-  if (preliminary.status === "unauthorized") return response("Unauthorized", 401);
-  if (preliminary.status === "rate_limited") return response("Too many requests", 429);
+  if (preliminary === "unauthorized") return response("Unauthorized", 401);
+  if (preliminary === "rate_limited") return response("Too many requests", 429);
   let csr: Uint8Array;
   try {
     csr = await readLimited(request, MAX_CSR_BYTES);
@@ -684,7 +675,7 @@ export async function handleSigningRequest(
         commitWindowStart,
         windowLimit,
       );
-      return recheck.status === "rate_limited"
+      return recheck === "rate_limited"
         ? response("Too many requests", 429)
         : response("Unauthorized", 401);
     }
@@ -879,43 +870,32 @@ export async function admin(
     !(await accessClaims(request, serviceEmail, trust, tracedFetch(env)))
   )
     return response("Unauthorized", 401);
-  if (pathname === "/admin" && request.method === "GET")
-    return response(adminPage(await readRegistry(env.REGISTRY)), 200, "text/html; charset=utf-8");
+  if (pathname === "/admin" && request.method === "GET") {
+    const { searchParams } = new URL(request.url);
+    const customers = parseCursor(searchParams.get("customers"));
+    const credentials = parseCursor(searchParams.get("credentials"));
+    const audits = parseCursor(searchParams.get("audits"));
+    if (customers === null || credentials === null || audits === null)
+      return response("Invalid cursor", 400);
+    const registry = await readRegistry(env.REGISTRY, { customers, credentials, audits });
+    return response(adminPage(registry, searchParams), 200, "text/html; charset=utf-8");
+  }
   if (request.method === "POST" && !mutationAllowed(request)) return response("Forbidden", 403);
-  if (pathname === "/admin/api/customers" && request.method === "GET")
-    return json(
-      (
-        await env.REGISTRY.prepare(
-          "SELECT * FROM verified_customers ORDER BY created_at DESC",
-        ).all()
-      ).results,
-    );
-  if (pathname === "/admin/api/credentials" && request.method === "GET")
-    return json(
-      (
-        await env.REGISTRY.prepare(
-          "SELECT id, customer_id, created_at, expires_at, max_uses, revoked_at FROM signing_credentials ORDER BY created_at DESC",
-        ).all()
-      ).results,
-    );
-  if (pathname === "/admin/api/audits" && request.method === "GET")
-    return json(
-      (await env.REGISTRY.prepare("SELECT * FROM signing_audits ORDER BY signed_at DESC").all())
-        .results,
-    );
+  const listing = /^\/admin\/api\/(customers|credentials|audits)$/.exec(pathname);
+  if (listing && request.method === "GET") {
+    const cursor = parseCursor(new URL(request.url).searchParams.get("cursor"));
+    if (cursor === null) return response("Invalid cursor", 400);
+    return json(await listRecords(env.REGISTRY, listing[1] as RegistryTable, cursor));
+  }
   if (pathname === "/admin/api/export" && request.method === "GET") {
-    const [customers, credentials, audits] = await env.REGISTRY.batch([
-      env.REGISTRY.prepare("SELECT * FROM verified_customers ORDER BY created_at DESC"),
-      env.REGISTRY.prepare(
-        "SELECT id, customer_id, created_at, expires_at, max_uses, revoked_at FROM signing_credentials ORDER BY created_at DESC",
-      ),
-      env.REGISTRY.prepare("SELECT * FROM signing_audits ORDER BY signed_at DESC"),
-    ]);
+    const { customers, credentials, audits } = await readAllRecords(env.REGISTRY, {
+      digests: false,
+    });
     return json({
       exported_at: new Date().toISOString(),
-      customers: customers?.results ?? [],
-      credentials: credentials?.results ?? [],
-      audits: audits?.results ?? [],
+      customers: customers.reverse(),
+      credentials: credentials.reverse(),
+      audits: audits.reverse(),
     });
   }
   if (pathname === "/admin/api/backup" && request.method === "POST") {
@@ -1040,26 +1020,19 @@ export async function backupRegistry(
   now: Date = new Date(),
 ): Promise<RegistryBackupResult> {
   if (!env.BACKUPS) throw new Error("backup bucket unavailable");
-  const [customers, credentials, audits] = await env.REGISTRY.batch([
-    env.REGISTRY.prepare("SELECT * FROM verified_customers ORDER BY created_at ASC"),
-    env.REGISTRY.prepare("SELECT * FROM signing_credentials ORDER BY created_at ASC"),
-    env.REGISTRY.prepare("SELECT * FROM signing_audits ORDER BY signed_at ASC"),
-  ]);
-  const customerRows = customers?.results ?? [];
-  const credentialRows = credentials?.results ?? [];
-  const auditRows = audits?.results ?? [];
+  const { customers, credentials, audits } = await readAllRecords(env.REGISTRY, { digests: true });
   const counts = {
-    customers: customerRows.length,
-    credentials: credentialRows.length,
-    audits: auditRows.length,
+    customers: customers.length,
+    credentials: credentials.length,
+    audits: audits.length,
   };
   const payload = JSON.stringify({
     schema_version: 2,
     backed_up_at: now.toISOString(),
     counts,
-    customers: customerRows,
-    credentials: credentialRows,
-    audits: auditRows,
+    customers,
+    credentials,
+    audits,
   });
   const bytes = encoder.encode(payload);
   const checksum = await sha256(bytes);

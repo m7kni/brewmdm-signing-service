@@ -296,7 +296,11 @@ for `/sign` on your hostname. If your control planes call from known addresses, 
   empty or malformed. `secrets_missing` means the certificate or key secret is not set.
 - **Backups.** A daily job writes `backups/YYYY-MM-DD.json` to the bucket. `POST /admin/api/backup`
   does the same on demand, and `just db-export <path>` writes a SQL export to a local file.
-- **Audit.** `GET /admin/api/audits` returns every signing. Audit rows cannot be changed or deleted.
+- **Audit.** `GET /admin/api/export` returns every record, with every signing. Audit rows cannot be
+  changed or deleted.
+- **Listings.** `GET /admin/api/customers`, `/admin/api/credentials` and `/admin/api/audits` return
+  pages of 100 records, newest first, as `{"items": [...], "next_cursor": "..."}`. Pass
+  `next_cursor` back as `?cursor=` to get the next, older page. It is `null` on the last page.
 - **Updates.** Pull the new revision, compare `wrangler.toml` with your copy, then run
   `just db-migrate` and `just deploy`. Apply the schema before the code. With the workflow, a
   change to `main` does both.
