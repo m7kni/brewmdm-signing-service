@@ -1,4 +1,4 @@
-# BrewMDM signing service - Apple MDM push-certificate CSR signing Worker
+# BrewMDM signing service - sign Apple MDM push certificate requests
 
 [![CI](https://github.com/m7kni/brewmdm-signing-service/actions/workflows/ci.yml/badge.svg)](https://github.com/m7kni/brewmdm-signing-service/actions/workflows/ci.yml)
 [![BrewMDM](https://img.shields.io/badge/BrewMDM-brewmdm.app-003f40?style=flat)](https://brewmdm.app)
@@ -91,6 +91,10 @@ Logs go to Workers Logs. Traces are exported over OTLP/HTTP only when you config
 4. Before resuming admin work, check a read-only admin route as the approved identity and verify a different identity is refused. If the cutover cannot be verified, keep admin access closed rather than restoring or widening the personal grant.
 
 Without a matching, valid `ADMIN_SERVICE_EMAIL`, and without `ADMIN_ACCESS_ISSUER` and `ADMIN_ACCESS_AUDIENCE`, all admin routes refuse access, including credential issuance. Customer requests to `/sign` do not use these bindings.
+
+## About BrewMDM
+
+[BrewMDM](https://brewmdm.app/) is an open-source, self-hosted MDM for Mac, iPhone and iPad with Homebrew management built in. It is pre-release. See [what is built and what is planned](https://brewmdm.app/features/) and the [other BrewMDM repositories](https://github.com/brewmdm).
 
 ## Licence
 
