@@ -184,7 +184,7 @@ describe("deployment configuration from variables", () => {
 });
 
 describe("deploy workflow", () => {
-  const value = (name: string) => `\${{ vars.${name} }}`;
+  const value = (name: string) => `\${{ secrets.${name} }}`;
   const variable = (name: string) => `${name}: ${value(name)}`;
 
   it("runs only for main, on a push or a manual dispatch, never for a pull request", () => {
@@ -192,10 +192,11 @@ describe("deploy workflow", () => {
       "\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\n",
     );
     expect(deployWorkflow).not.toMatch(/pull_request|workflow_run|issue_comment|schedule/);
-    // The job is skipped, never failed, in a repository that has not set its variables, and a
-    // half-configured one still fails closed in the configuration step.
+    // The job is skipped, never failed, in a repository that has not switched it on, and a
+    // half-configured one still fails closed in the configuration step. The runner logs the
+    // evaluated condition, so the switch holds nothing but "true".
     expect(deployWorkflow).toContain(
-      "\n    if: github.ref == 'refs/heads/main' && vars.SIGNING_WORKER_NAME != ''\n",
+      "\n    if: github.ref == 'refs/heads/main' && vars.SIGNING_DEPLOY_ENABLED == 'true'\n",
     );
     // One job, and no other trigger.
     expect(deployWorkflow.match(/^ {2}[a-z][a-z0-9_-]*:$/gm)).toEqual([
@@ -215,18 +216,28 @@ describe("deploy workflow", () => {
     expect(deployWorkflow).toContain(`          tailscale-audience: ${value("TS_WIF_AUDIENCE")}\n`);
   });
 
-  it("takes every deployment value from a repository variable and names no deployment", () => {
+  it("takes every deployment value from a masked secret and names no deployment", () => {
     for (const name of deployVariableNames)
       expect(deployWorkflow, name).toContain(`          ${variable(name)}\n`);
     expect(deployWorkflow).toContain(`          role: ${value("SIGNING_DEPLOY_BAO_ROLE")}\n`);
     expect(deployWorkflow).toContain(`          path: ${value("SIGNING_DEPLOY_BAO_PATH")}\n`);
     expect(deployWorkflow).toContain(`          bao-addr: ${value("SIGNING_DEPLOY_BAO_ADDR")}\n`);
-    // No stored secret, no environment and no repository, host or path of one operator. The secrets
-    // check looks for the context in an expression, or inherited secrets, not the word in a comment.
-    expect(deployWorkflow).not.toMatch(
-      /\$\{\{[^}]*\bsecrets\b|^\s*secrets:|^ {4}environment:|github\.repository ==/m,
+    // The runner prints a variable as it is and masks a secret, so the switch is the only variable.
+    expect(deployWorkflow.match(/\bvars\.\w+/g)).toEqual(["vars.SIGNING_DEPLOY_ENABLED"]);
+    // The credential itself is not stored in GitHub: every secret is one of the deployment values.
+    const secrets = deployWorkflow.match(/\bsecrets\.\w+/g) ?? [];
+    expect([...new Set(secrets)].sort()).toEqual(
+      deployVariableNames.map((name) => `secrets.${name}`).sort(),
     );
+    // No inherited secrets, no environment and no repository, host or path of one operator.
+    expect(deployWorkflow).not.toMatch(/^\s*secrets:|^ {4}environment:|github\.repository ==/m);
     expect(deployWorkflow).not.toMatch(/m7kni|\.ts\.net|\.brewmdm\.app|vendor-signing/);
+  });
+
+  it("keeps the names, ids and shortened values that wrangler lists out of the log", () => {
+    // wrangler cuts a long value short, and a mask matches only the whole value.
+    const step = deployWorkflow.split("\n      - name: Deploy to Cloudflare Workers\n")[1];
+    expect(step).toContain("\n        env:\n          WRANGLER_LOG: warn\n");
   });
 
   it("writes the configuration before it reads the credential, and deploys only from that file", () => {
