@@ -22,6 +22,7 @@ import {
   type SigningEnv,
   type SigningPolicy,
 } from "../worker/index";
+import signingContract from "../docs/self-hosting.md?raw";
 import defaultConfiguration from "../wrangler.toml?raw";
 
 const text = new TextEncoder();
@@ -1221,4 +1222,122 @@ it("builds the signing policy from the configured pin and the pinned Apple chain
   });
   expect(signingPolicy({ REGISTRY: env.REGISTRY })).toBeNull();
   expect(signingPolicy({ REGISTRY: env.REGISTRY, MDM_VENDOR_SPKI_SHA256: `${pin} ` })).toBeNull();
+});
+
+it("refuses signing with the documented codes and never says whether a credential exists", async () => {
+  const hour = 60 * 60 * 1000;
+  const ago = (milliseconds: number) => new Date(Date.now() - milliseconds).toISOString();
+  const newBearer = (id: string = crypto.randomUUID()) =>
+    `bmv1.${id}.${base64(crypto.getRandomValues(new Uint8Array(32)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=/g, "")}`;
+  const customer = crypto.randomUUID();
+  await env.REGISTRY.prepare(
+    "INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, verified_by, verified_at) VALUES (?, 'Codes Ltd', 'Ada Example', 'ada@example.test', 'fixture-verifier', ?)",
+  )
+    .bind(customer, ago(0))
+    .run();
+  const issue = async (
+    limits: { expires_at?: string; revoked_at?: string; max_uses?: number } = {},
+    signings: string[] = [],
+  ) => {
+    const id = crypto.randomUUID();
+    const bearer = newBearer(id);
+    await env.REGISTRY.prepare(
+      "INSERT INTO signing_credentials (id, customer_id, credential_digest, expires_at, revoked_at, max_uses) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+      .bind(
+        id,
+        customer,
+        await digest(bearer),
+        limits.expires_at ?? null,
+        limits.revoked_at ?? null,
+        limits.max_uses ?? null,
+      )
+      .run();
+    for (const signedAt of signings)
+      await env.REGISTRY.prepare(
+        "INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) VALUES (?, ?, ?, 'Codes Ltd', 'Ada Example', 'ada@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', 'request', 'signed', 'chain', 'test', ?)",
+      )
+        .bind(crypto.randomUUID(), customer, id, signedAt)
+        .run();
+    return { id, bearer };
+  };
+  const post = (bearer: string | null, body: Uint8Array, contentType = "application/pkcs10") =>
+    handleSigningRequest(
+      new Request("https://signing.example.test/sign", {
+        method: "POST",
+        headers: {
+          "content-type": contentType,
+          ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
+        },
+        body,
+      }),
+      { REGISTRY: env.REGISTRY },
+    );
+
+  const seen = new Map<string, number>();
+  const refused = async (reply: Response) => {
+    const code = reply.headers.get("error-code") ?? "";
+    seen.set(code, reply.status);
+    return { status: reply.status, code, body: await reply.text() };
+  };
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const request = await csr(await generatedRsa());
+    const active = await issue();
+
+    const method = await handleSigningRequest(new Request("https://signing.example.test/sign"), {
+      REGISTRY: env.REGISTRY,
+    });
+    expect(method.headers.get("allow")).toBe("POST");
+    expect((await refused(method)).code).toBe("method_not_allowed");
+    expect((await refused(await post(active.bearer, request, "text/plain"))).code).toBe(
+      "unsupported_media_type",
+    );
+
+    // Everything a caller without a usable credential can try gets one and the same answer.
+    const unknown = await refused(await post(newBearer(), request));
+    expect(unknown).toEqual({ status: 401, code: "credential_refused", body: "Unauthorized" });
+    for (const bearer of [
+      null,
+      "malformed",
+      newBearer(active.id),
+      (await issue({ expires_at: ago(hour) })).bearer,
+      (await issue({ revoked_at: ago(hour) })).bearer,
+    ])
+      expect(await refused(await post(bearer, request))).toEqual(unknown);
+    // A wrong secret learns nothing about the limits of the credential it names either.
+    const used = await issue({ max_uses: 1 }, [ago(48 * hour)]);
+    expect(await refused(await post(newBearer(used.id), request))).toEqual(unknown);
+    expect((await refused(await post(used.bearer, request))).code).toBe("lifetime_limit_reached");
+
+    // Five signings fill the window, so the fifth newest decides when it opens again: in an hour.
+    const busy = await issue(
+      {},
+      [23.5, 23, 4, 3, 2, 1].map((hours) => ago(hours * hour)),
+    );
+    const quota = await post(busy.bearer, request);
+    const wait = Number(quota.headers.get("retry-after"));
+    expect(wait).toBeGreaterThan(3500);
+    expect(wait).toBeLessThanOrEqual(3601);
+    expect((await refused(quota)).code).toBe("signing_quota_reached");
+
+    expect((await refused(await post(active.bearer, new Uint8Array(16_385)))).code).toBe(
+      "request_too_large",
+    );
+    expect((await refused(await post(active.bearer, bytes(1, 2, 3)))).code).toBe(
+      "invalid_certificate_request",
+    );
+    expect((await refused(await post(active.bearer, request))).code).toBe("signing_unavailable");
+  } finally {
+    spy.mockRestore();
+  }
+
+  const documented = [...signingContract.matchAll(/^\| `(\d{3})` \| `(\w+)` \|/gm)].map(
+    ([, status, code]) => [code, Number(status)],
+  );
+  expect(documented.length).toBeGreaterThan(0);
+  expect(Object.fromEntries(documented)).toEqual(Object.fromEntries(seen));
 });

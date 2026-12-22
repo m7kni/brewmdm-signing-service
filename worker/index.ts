@@ -71,6 +71,7 @@ const DEFAULT_CREDENTIAL_TTL_DAYS = 365;
 const MAX_CREDENTIAL_TTL_DAYS = 365;
 const MAX_CREDENTIAL_USES = 1000;
 const MAX_VERIFICATION_NOTES = 2000;
+const MAX_ADMIN_BODY_BYTES = 8192;
 const ELIGIBILITY_CATEGORIES = new Set(["enterprise", "education", "government"]);
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ACCESS_AUDIENCE_TAG = /^[\w.-]{8,256}$/;
@@ -98,7 +99,6 @@ type CredentialLimits = {
   expires_at: string | null;
   max_uses: number | null;
 };
-type CredentialStatus = "ok" | "unauthorized" | "rate_limited";
 type ParsedCertificate = {
   raw: Uint8Array;
   subject: Uint8Array;
@@ -108,15 +108,48 @@ type ParsedCertificate = {
   signatureHash: "SHA-1" | "SHA-256";
 };
 
-function response(body: string, status: number, contentType = "text/plain"): Response {
+function response(
+  body: string,
+  status: number,
+  contentType = "text/plain",
+  headers: Record<string, string> = {},
+): Response {
   return new Response(body, {
     status,
     headers: {
       "content-type": contentType,
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      ...headers,
     },
   });
+}
+
+/**
+ * Every refusal of `POST /sign`. The names are a published contract (docs/self-hosting.md), sent in
+ * the `error-code` header. A caller that has not proved it holds a credential only ever sees
+ * `credential_refused`, so the answer never says whether a credential exists.
+ */
+const SIGNING_REFUSALS = {
+  method_not_allowed: [405, "Send the certificate request with POST."],
+  unsupported_media_type: [415, "Send the certificate request as application/pkcs10."],
+  credential_refused: [401, "Unauthorized"],
+  lifetime_limit_reached: [401, "The credential has reached its lifetime signing limit."],
+  signing_quota_reached: [429, "The credential has reached its signing quota. Try again later."],
+  request_too_large: [413, `The certificate request is larger than ${MAX_CSR_BYTES} bytes.`],
+  invalid_certificate_request: [
+    400,
+    "The body must be a DER PKCS#10 request with an RSA 2048 key, signed with SHA-256.",
+  ],
+  signing_unavailable: [503, "Signing unavailable"],
+} as const;
+
+function refuseSigning(
+  code: keyof typeof SIGNING_REFUSALS,
+  headers: Record<string, string> = {},
+): Response {
+  const [status, message] = SIGNING_REFUSALS[code];
+  return response(message, status, "text/plain", { "error-code": code, ...headers });
 }
 
 function json(value: unknown, status = 200): Response {
@@ -454,10 +487,12 @@ function decodedArtifact(artifact: Uint8Array): {
   return { csr: decodeBase64(csr), signature: decodeBase64(signature), chain: unescapeXml(chain) };
 }
 
+class BodyTooLargeError extends Error {}
+
 async function readLimited(request: Request, maximum: number): Promise<Uint8Array> {
   const contentLength = request.headers.get("content-length");
   if (contentLength && (!/^\d+$/.test(contentLength) || Number(contentLength) > maximum))
-    throw new Error("body too large");
+    throw new BodyTooLargeError("body too large");
   const reader = request.body?.getReader();
   if (!reader) return new Uint8Array();
   const parts: Uint8Array[] = [];
@@ -468,7 +503,7 @@ async function readLimited(request: Request, maximum: number): Promise<Uint8Arra
     length += value.byteLength;
     if (length > maximum) {
       await reader.cancel();
-      throw new Error("body too large");
+      throw new BodyTooLargeError("body too large");
     }
     parts.push(value);
   }
@@ -497,13 +532,14 @@ function credentialFromAuthorization(value: string | null): { id: string; value:
   return { value: match[1] as string, id: match[2] as string };
 }
 
-async function preliminaryCredential(
+/** Why this credential may not sign now, or null when it may. */
+async function credentialRefusal(
   env: SigningEnv,
   credential: { id: string; value: string },
-  nowIso: string,
-  windowStartIso: string,
+  nowMs: number,
+  windowMs: number,
   windowLimit: number,
-): Promise<CredentialStatus> {
+): Promise<Response | null> {
   const digest = await sha256(encoder.encode(credential.value));
   const result = await env.REGISTRY.prepare(
     "SELECT sc.credential_digest, sc.expires_at, sc.max_uses FROM signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id WHERE sc.id = ? AND sc.revoked_at IS NULL AND vc.revoked_at IS NULL",
@@ -511,22 +547,28 @@ async function preliminaryCredential(
     .bind(credential.id)
     .first<CredentialLimits>();
   if (!result || !equal(encoder.encode(digest), encoder.encode(result.credential_digest)))
-    return "unauthorized";
-  if (result.expires_at !== null && result.expires_at <= nowIso) return "unauthorized";
+    return refuseSigning("credential_refused");
+  if (result.expires_at !== null && result.expires_at <= new Date(nowMs).toISOString())
+    return refuseSigning("credential_refused");
   if (result.max_uses !== null) {
     const total = await env.REGISTRY.prepare(
       "SELECT COUNT(*) AS uses FROM signing_audits WHERE credential_id = ?",
     )
       .bind(credential.id)
       .first<{ uses: number }>();
-    if (Number(total?.uses ?? 0) >= result.max_uses) return "unauthorized";
+    if (Number(total?.uses ?? 0) >= result.max_uses) return refuseSigning("lifetime_limit_reached");
   }
-  const recent = await env.REGISTRY.prepare(
-    "SELECT COUNT(*) AS uses FROM signing_audits WHERE credential_id = ? AND signed_at >= ?",
+  // The quota is full while this signing, the oldest that fills it, is inside the window.
+  const filling = await env.REGISTRY.prepare(
+    "SELECT signed_at FROM signing_audits WHERE credential_id = ? AND signed_at >= ? ORDER BY signed_at DESC LIMIT 1 OFFSET ?",
   )
-    .bind(credential.id, windowStartIso)
-    .first<{ uses: number }>();
-  return Number(recent?.uses ?? 0) >= windowLimit ? "rate_limited" : "ok";
+    .bind(credential.id, new Date(nowMs - windowMs).toISOString(), windowLimit - 1)
+    .first<{ signed_at: string }>();
+  if (!filling) return null;
+  const waitMs = Date.parse(filling.signed_at) + windowMs - nowMs;
+  return refuseSigning("signing_quota_reached", {
+    "retry-after": String(Math.floor(waitMs / 1000) + 1),
+  });
 }
 
 function pemCertificateChain(chain: string): string {
@@ -550,50 +592,45 @@ export function signingPolicy(env: SigningEnv): SigningPolicy | null {
   return { ...appleChainPolicy, vendorSPKI: pin };
 }
 
+function mediaType(request: Request): string | undefined {
+  return request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+}
+
 export async function handleSigningRequest(
   request: Request,
   env: SigningEnv,
   policy: SigningPolicy | null = signingPolicy(env),
 ): Promise<Response> {
-  if (
-    request.method !== "POST" ||
-    request.headers.get("content-type")?.split(";", 1)[0]?.toLowerCase() !== "application/pkcs10"
-  )
-    return response("Not found", 404);
+  if (request.method !== "POST") return refuseSigning("method_not_allowed", { allow: "POST" });
+  if (mediaType(request) !== "application/pkcs10") return refuseSigning("unsupported_media_type");
   const credential = credentialFromAuthorization(request.headers.get("authorization"));
-  if (!credential) return response("Unauthorized", 401);
+  if (!credential) return refuseSigning("credential_refused");
   const windowLimit = policy?.maxSigningsPerWindow ?? DEFAULT_SIGNING_WINDOW_LIMIT;
   const windowMs = policy?.signingWindowMs ?? DEFAULT_SIGNING_WINDOW_MS;
-  const checkMs = Date.now();
-  const preliminary = await preliminaryCredential(
-    env,
-    credential,
-    new Date(checkMs).toISOString(),
-    new Date(checkMs - windowMs).toISOString(),
-    windowLimit,
-  );
-  if (preliminary === "unauthorized") return response("Unauthorized", 401);
-  if (preliminary === "rate_limited") return response("Too many requests", 429);
+  const refusal = await credentialRefusal(env, credential, Date.now(), windowMs, windowLimit);
+  if (refusal) return refusal;
   let csr: Uint8Array;
   try {
     csr = await readLimited(request, MAX_CSR_BYTES);
     await validateCertificateRequest(csr);
-  } catch {
-    return response("Invalid certificate request", 400);
+  } catch (error) {
+    return refuseSigning(
+      error instanceof BodyTooLargeError ? "request_too_large" : "invalid_certificate_request",
+    );
   }
   if (!env.MDM_VENDOR_PRIVATE_KEY_PEM || !env.MDM_VENDOR_CERT_PEM) {
     console.error(LOG_SIGNING_FAILED, {
       [ATTR_CODE]: CODE_VALUES.signing_unavailable,
       [ATTR_STAGE]: STAGE_VALUES.secrets_missing,
     });
-    return response("Signing unavailable", 503);
+    return refuseSigning("signing_unavailable");
   }
   if (!policy) {
     console.error(LOG_SIGNING_FAILED, {
       [ATTR_CODE]: CODE_VALUES.signing_unavailable,
       [ATTR_STAGE]: STAGE_VALUES.vendor_identity,
     });
-    return response("Signing unavailable", 503);
+    return refuseSigning("signing_unavailable");
   }
   const chainPem = vendorCertificateChain(
     env.MDM_VENDOR_CERT_PEM,
@@ -667,25 +704,18 @@ export async function handleSigningRequest(
         windowLimit,
       )
       .run();
-    if (committed.meta.changes !== 1) {
-      const recheck = await preliminaryCredential(
-        env,
-        credential,
-        signedAt,
-        commitWindowStart,
-        windowLimit,
+    if (committed.meta.changes !== 1)
+      return (
+        (await credentialRefusal(env, credential, commitMs, windowMs, windowLimit)) ??
+        refuseSigning("credential_refused")
       );
-      return recheck === "rate_limited"
-        ? response("Too many requests", 429)
-        : response("Unauthorized", 401);
-    }
     return response(decoder.decode(artifact), 200);
   } catch {
     console.error(LOG_SIGNING_FAILED, {
       [ATTR_CODE]: CODE_VALUES.signing_unavailable,
       [ATTR_STAGE]: stage,
     });
-    return response("Signing unavailable", 503);
+    return refuseSigning("signing_unavailable");
   }
 }
 
@@ -794,66 +824,91 @@ function mutationAllowed(request: Request): boolean {
   return origin === expected && request.headers.get("sec-fetch-site") === "same-origin";
 }
 
-async function adminBody(request: Request): Promise<Record<string, unknown> | null> {
+/** The JSON object of an admin request, or the answer that refuses it. No body reads as `{}`. */
+async function adminBody(request: Request): Promise<Record<string, unknown> | Response> {
   try {
-    const bytes = await readLimited(request, 8192);
-    const parsed: unknown = JSON.parse(decoder.decode(bytes));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-async function optionalAdminBody(request: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const bytes = await readLimited(request, 8192);
+    const bytes = await readLimited(request, MAX_ADMIN_BODY_BYTES);
     if (bytes.byteLength === 0) return {};
+    if (mediaType(request) !== "application/json")
+      return response("Send the body as application/json.", 415);
     const parsed: unknown = JSON.parse(decoder.decode(bytes));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      return parsed as Record<string, unknown>;
+  } catch (error) {
+    if (error instanceof BodyTooLargeError)
+      return response(`The body is larger than ${MAX_ADMIN_BODY_BYTES} bytes.`, 413);
+  }
+  return response("The body must be a JSON object.", 400);
+}
+
+/** Reads the fields of an admin request and collects what is wrong with each one. */
+class FieldReader {
+  readonly problems: string[] = [];
+  constructor(private readonly body: Record<string, unknown>) {}
+
+  /** Text with something other than spaces in it, trimmed. */
+  text(name: string, maximum = 512): string {
+    const value = this.body[name];
+    if (typeof value === "string" && value.trim().length > 0 && value.length <= maximum)
+      return value.trim();
+    this.problems.push(`${name} must be text of 1 to ${maximum} characters.`);
+    return "";
+  }
+
+  optionalText(name: string, maximum: number): string {
+    const value = this.body[name] ?? "";
+    if (typeof value === "string" && value.length <= maximum) return value.trim();
+    this.problems.push(`${name} must be text of at most ${maximum} characters.`);
+    return "";
+  }
+
+  choice(name: string, choices: ReadonlySet<string>): string {
+    const value = this.body[name];
+    if (typeof value === "string" && choices.has(value)) return value;
+    this.problems.push(`${name} must be one of: ${[...choices].join(", ")}.`);
+    return "";
+  }
+
+  optionalCount(name: string, maximum: number): number | null {
+    const value = this.body[name] ?? null;
+    if (value === null) return null;
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= maximum)
+      return value;
+    this.problems.push(`${name} must be a whole number from 1 to ${maximum}.`);
     return null;
   }
-}
 
-function validString(value: unknown, maximum = 512): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= maximum;
-}
-
-function validEligibilityCategory(value: unknown): value is string {
-  return typeof value === "string" && ELIGIBILITY_CATEGORIES.has(value);
-}
-
-function parseCredentialOptions(
-  body: Record<string, unknown>,
-): { expiresAt: string; maxUses: number | null } | null {
-  let ttlDays = DEFAULT_CREDENTIAL_TTL_DAYS;
-  if (body.expires_in_days !== undefined) {
-    if (
-      typeof body.expires_in_days !== "number" ||
-      !Number.isSafeInteger(body.expires_in_days) ||
-      body.expires_in_days < 1 ||
-      body.expires_in_days > MAX_CREDENTIAL_TTL_DAYS
-    )
-      return null;
-    ttlDays = body.expires_in_days;
+  /** The answer that names every bad field, or null when there is none. */
+  refusal(): Response | null {
+    return this.problems.length > 0 ? response(this.problems.join(" "), 400) : null;
   }
-  let maxUses: number | null = null;
-  if (body.max_uses !== undefined && body.max_uses !== null) {
-    if (
-      typeof body.max_uses !== "number" ||
-      !Number.isSafeInteger(body.max_uses) ||
-      body.max_uses < 1 ||
-      body.max_uses > MAX_CREDENTIAL_USES
-    )
-      return null;
-    maxUses = body.max_uses;
-  }
-  const expiresAt = new Date(Date.now() + ttlDays * 86_400_000).toISOString();
-  return { expiresAt, maxUses };
+}
+
+/** The methods each admin route takes. */
+const ADMIN_ROUTES: readonly [RegExp, readonly string[]][] = [
+  [/^\/admin$/, ["GET"]],
+  [/^\/admin\/api\/customers$/, ["GET", "POST"]],
+  [/^\/admin\/api\/(credentials|audits|export)$/, ["GET"]],
+  [/^\/admin\/api\/backup$/, ["POST"]],
+  [/^\/admin\/api\/customers\/[0-9a-f-]+\/(credentials|revoke)$/, ["POST"]],
+  [/^\/admin\/api\/credentials\/[0-9a-f-]+\/revoke$/, ["POST"]],
+];
+
+/** Answer for a change that matched no active record: it is revoked, or it does not exist. */
+async function noActiveRecord(
+  env: SigningEnv,
+  table: "verified_customers" | "signing_credentials",
+  id: string | undefined,
+): Promise<Response> {
+  const name = table === "verified_customers" ? "customer" : "credential";
+  const found = await env.REGISTRY.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first();
+  return found
+    ? response(`This ${name} is already revoked.`, 409)
+    : response(`There is no ${name} with this id.`, 404);
+}
+
+function invalidCursor(name: string): Response {
+  return response(`${name} must be a next_cursor value from an earlier page.`, 400);
 }
 
 /** Serve the registry only after verifying the Access JWT for the configured service email. */
@@ -870,21 +925,29 @@ export async function admin(
     !(await accessClaims(request, serviceEmail, trust, tracedFetch(env)))
   )
     return response("Unauthorized", 401);
-  if (pathname === "/admin" && request.method === "GET") {
+  if (request.method === "POST" && !mutationAllowed(request))
+    return response("Changes are accepted only from the admin page on this hostname.", 403);
+  const methods = ADMIN_ROUTES.find(([path]) => path.test(pathname))?.[1];
+  if (!methods) return response("Not found", 404);
+  if (!methods.includes(request.method))
+    return response(`This address accepts ${methods.join(" and ")} only.`, 405, "text/plain", {
+      allow: methods.join(", "),
+    });
+  if (pathname === "/admin") {
     const { searchParams } = new URL(request.url);
     const customers = parseCursor(searchParams.get("customers"));
     const credentials = parseCursor(searchParams.get("credentials"));
     const audits = parseCursor(searchParams.get("audits"));
-    if (customers === null || credentials === null || audits === null)
-      return response("Invalid cursor", 400);
+    if (customers === null) return invalidCursor("customers");
+    if (credentials === null) return invalidCursor("credentials");
+    if (audits === null) return invalidCursor("audits");
     const registry = await readRegistry(env.REGISTRY, { customers, credentials, audits });
     return response(adminPage(registry, searchParams), 200, "text/html; charset=utf-8");
   }
-  if (request.method === "POST" && !mutationAllowed(request)) return response("Forbidden", 403);
   const listing = /^\/admin\/api\/(customers|credentials|audits)$/.exec(pathname);
   if (listing && request.method === "GET") {
     const cursor = parseCursor(new URL(request.url).searchParams.get("cursor"));
-    if (cursor === null) return response("Invalid cursor", 400);
+    if (cursor === null) return invalidCursor("cursor");
     return json(await listRecords(env.REGISTRY, listing[1] as RegistryTable, cursor));
   }
   if (pathname === "/admin/api/export" && request.method === "GET") {
@@ -899,38 +962,26 @@ export async function admin(
     });
   }
   if (pathname === "/admin/api/backup" && request.method === "POST") {
-    if (!env.BACKUPS) return response("Backup unavailable", 503);
+    if (!env.BACKUPS) return response("No backup bucket is configured.", 503);
     const result = await backupRegistry(env);
     return json(result, 201);
   }
   if (pathname === "/admin/api/customers" && request.method === "POST") {
     const body = await adminBody(request);
-    if (
-      !body ||
-      !validString(body.enterprise_name) ||
-      !validString(body.contact_name) ||
-      !validString(body.contact_email) ||
-      !validEligibilityCategory(body.eligibility_category) ||
-      !validString(body.verified_by)
-    )
-      return response("Invalid customer", 400);
-    if (
-      body.verification_notes !== undefined &&
-      (typeof body.verification_notes !== "string" ||
-        body.verification_notes.length > MAX_VERIFICATION_NOTES)
-    )
-      return response("Invalid customer", 400);
+    if (body instanceof Response) return body;
+    const fields = new FieldReader(body);
     const customer = {
       id: crypto.randomUUID(),
-      enterprise_name: body.enterprise_name.trim(),
-      contact_name: body.contact_name.trim(),
-      contact_email: body.contact_email.trim(),
-      eligibility_category: body.eligibility_category,
-      verification_notes:
-        typeof body.verification_notes === "string" ? body.verification_notes.trim() : "",
-      verified_by: body.verified_by.trim(),
+      enterprise_name: fields.text("enterprise_name"),
+      contact_name: fields.text("contact_name"),
+      contact_email: fields.text("contact_email"),
+      eligibility_category: fields.choice("eligibility_category", ELIGIBILITY_CATEGORIES),
+      verification_notes: fields.optionalText("verification_notes", MAX_VERIFICATION_NOTES),
+      verified_by: fields.text("verified_by"),
       verified_at: new Date().toISOString(),
     };
+    const refusal = fields.refusal();
+    if (refusal) return refusal;
     await env.REGISTRY.prepare(
       "INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, eligibility_category, verification_notes, verified_by, verified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -954,14 +1005,24 @@ export async function admin(
     )
       .bind(new Date().toISOString(), customerRevoke[1])
       .run();
-    return result.meta.changes === 1 ? response("", 204) : response("Not found", 404);
+    return result.meta.changes === 1
+      ? response("", 204)
+      : noActiveRecord(env, "verified_customers", customerRevoke[1]);
   }
   const credentialCreate = /^\/admin\/api\/customers\/([0-9a-f-]+)\/credentials$/.exec(pathname);
   if (credentialCreate && request.method === "POST") {
-    const body = await optionalAdminBody(request);
-    if (!body) return response("Invalid credential options", 400);
-    const options = parseCredentialOptions(body);
-    if (!options) return response("Invalid credential options", 400);
+    const body = await adminBody(request);
+    if (body instanceof Response) return body;
+    const fields = new FieldReader(body);
+    const days =
+      fields.optionalCount("expires_in_days", MAX_CREDENTIAL_TTL_DAYS) ??
+      DEFAULT_CREDENTIAL_TTL_DAYS;
+    const options = {
+      expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
+      maxUses: fields.optionalCount("max_uses", MAX_CREDENTIAL_USES),
+    };
+    const refusal = fields.refusal();
+    if (refusal) return refusal;
     const id = crypto.randomUUID();
     const bytes = new Uint8Array(32);
     crypto.getRandomValues(bytes);
@@ -982,7 +1043,7 @@ export async function admin(
           { id, credential: bearer, expires_at: options.expiresAt, max_uses: options.maxUses },
           201,
         )
-      : response("Not found", 404);
+      : noActiveRecord(env, "verified_customers", credentialCreate[1]);
   }
   const credentialRevoke = /^\/admin\/api\/credentials\/([0-9a-f-]+)\/revoke$/.exec(pathname);
   if (credentialRevoke && request.method === "POST") {
@@ -991,7 +1052,9 @@ export async function admin(
     )
       .bind(new Date().toISOString(), credentialRevoke[1])
       .run();
-    return result.meta.changes === 1 ? response("", 204) : response("Not found", 404);
+    return result.meta.changes === 1
+      ? response("", 204)
+      : noActiveRecord(env, "signing_credentials", credentialRevoke[1]);
   }
   return response("Not found", 404);
 }

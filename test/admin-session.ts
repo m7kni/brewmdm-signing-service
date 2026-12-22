@@ -40,23 +40,30 @@ export async function signInAdmin(): Promise<void> {
   jwt = `${body}.${base64Url(new Uint8Array(signature))}`;
 }
 
-/** Call an admin route as the signed-in admin identity. The caller restores the `fetch` mock. */
+/**
+ * Call an admin route as the signed-in admin identity. A body makes it a JSON `POST`; `overrides`
+ * changes parts of the request. The caller restores the `fetch` mock.
+ */
 export async function callAdmin(
   path: string,
   body?: unknown,
   config: SigningEnv = bindings,
+  overrides: { method?: string; body?: string; headers?: Record<string, string> } = {},
 ): Promise<Response> {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     Response.json({ keys: [{ ...publicJwk, kid: "test" }] }),
   );
+  const { headers, ...init } = overrides;
   const request = new Request(`${origin}${path}`, {
     headers: {
       "cf-access-jwt-assertion": jwt,
       "content-type": "application/json",
       origin,
       "sec-fetch-site": "same-origin",
+      ...headers,
     },
     ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+    ...init,
   });
   return admin(request, { ...bindings, ...config }, new URL(request.url).pathname, access);
 }
