@@ -8,7 +8,7 @@
 
 Cloudflare Worker that signs a [BrewMDM](https://brewmdm.app) instance's Apple Push Notification service (APNs) push-certificate CSR using an Apple MDM vendor signing identity, backed by a Cloudflare D1 verified-customer registry and immutable per-signing audit log. It stays outside the control plane so the vendor certificate and key never enter the product. The customer generates and keeps its own push private key and sends only the DER PKCS#10 certificate signing request (CSR).
 
-This repository ships no certificate, no key and no deployment configuration. To run the service you need an MDM vendor signing certificate that Apple issued to your own organisation. [Run your own signing service](docs/self-hosting.md) is the setup guide. BrewMDM operates its own instance for its verified customers; that instance's certificate and configuration are not here.
+This repository ships no certificate, no key and no deployment configuration. To run the service you need an MDM vendor signing certificate that Apple issued to your own organisation. [Run your own signing service](docs/self-hosting.md) is the setup guide. BrewMDM operates its own instance for its verified customers; that instance's certificate and configuration are not here. To ask for access to it, use the [BrewMDM contact page](https://brewmdm.app/contact/).
 
 ## Architecture
 
