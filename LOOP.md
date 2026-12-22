@@ -14,8 +14,6 @@ a Workers secret: never read, print, copy or move a key, and never sign for real
 bodies, comments and committed docs carry no key material, account or zone ID, token or customer
 detail: write the shape, not the instance. Land by pull request only. Never name a competing product.
 
-Maintainers: the tracker working model is `~/repos/agent-docs/docs/github-tracker.md`.
-
 ## Queue
 
 - The queue is open GitHub issues labelled `ready`. A queue row names `#N`.

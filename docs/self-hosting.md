@@ -17,6 +17,10 @@ on the [MDM vendor CSR signing certificate](https://developer.apple.com/help/acc
 says who may ask for one. Apple decides each request. BrewMDM cannot obtain a certificate for you
 and cannot lend you its own.
 
+Without a vendor certificate you cannot run this service. You can ask to use BrewMDM's own instance
+instead: write to the address on the [BrewMDM contact page](https://brewmdm.app/contact/). BrewMDM
+verifies your organisation's name and a contact before it issues a credential.
+
 The Apple Developer Program License Agreement sets the rules for the certificate. These are the
 points that decide how you run the service. The agreement controls if this page and the agreement
 differ.
@@ -256,8 +260,10 @@ The answer is an upload file for the Apple Push Certificates Portal, not a push 
 signing writes one audit row and counts towards the credential's quota of 5 signings in any 24
 hours.
 
-The BrewMDM control plane repository holds a conformance test for this contract. Its self-hosting
-guide gives the command. Run it against your endpoint before you point a control plane at it.
+BrewMDM's [signing contract](https://docs.brewmdm.app/brewmdm-control-plane/guide/self-hosting/signing-service/)
+says what a control plane sends and accepts, and gives the command of a conformance test. The test
+needs a checkout of the control plane repository. If you have one, run the test against your endpoint
+before you point a control plane at it.
 
 ## Connect a control plane
 
