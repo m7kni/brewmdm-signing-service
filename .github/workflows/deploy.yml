@@ -5,12 +5,13 @@ name: Deploy signing service
 #
 # Nothing here names a deployment. The hostname, the Cloudflare resources, the vendor pin, the
 # Access application and the place the deploy credential is kept all come from repository
-# variables (docs/self-hosting.md lists them). A repository without them, such as a fork,
-# deploys nothing: the job is skipped until SIGNING_WORKER_NAME is set, so a repository that does
-# not deploy stays green. Once it is set, the configuration step fails and names every other
-# variable that is missing, so a half-configured deployment never goes quiet. Variables are
-# identifiers, not secrets. No secret is stored in GitHub, and no vendor certificate or key
-# passes through this workflow: those are Workers secrets that the operator places by hand.
+# secrets (docs/self-hosting.md lists them). They are identifiers, not credentials: they are
+# secrets because the log of a public repository is public, and GitHub masks a secret in it but
+# prints a variable. A repository deploys nothing, and stays green, until its one variable,
+# SIGNING_DEPLOY_ENABLED, is "true". Once it is, the configuration step fails and names every
+# secret that is missing, so a half-configured deployment never goes quiet. The deploy credential
+# is not stored in GitHub, and no vendor certificate or key passes through this workflow: those
+# are Workers secrets that the operator places by hand.
 
 on:
   push:
@@ -27,7 +28,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && vars.SIGNING_WORKER_NAME != ''
+    if: github.ref == 'refs/heads/main' && vars.SIGNING_DEPLOY_ENABLED == 'true'
     # A standard GitHub-hosted runner: the repository is public, so no private runner serves it.
     # The job joins the tailnet as a short-lived node to reach the credential store.
     runs-on: ubuntu-24.04
@@ -50,27 +51,27 @@ jobs:
           node-version: "26"
           package-manager-cache: false
 
-      # Fails closed. Every required variable must be set and well shaped, or the step names the
+      # Fails closed. Every required value must be set and well shaped, or the step names the
       # ones that are not and nothing below runs. It needs no dependency and no credential.
-      - name: Write the deployment configuration from repository variables
+      - name: Write the deployment configuration from repository secrets
         env:
-          TS_WIF_CLIENT_ID: ${{ vars.TS_WIF_CLIENT_ID }}
-          TS_WIF_AUDIENCE: ${{ vars.TS_WIF_AUDIENCE }}
-          SIGNING_DEPLOY_BAO_ADDR: ${{ vars.SIGNING_DEPLOY_BAO_ADDR }}
-          SIGNING_DEPLOY_BAO_ROLE: ${{ vars.SIGNING_DEPLOY_BAO_ROLE }}
-          SIGNING_DEPLOY_BAO_PATH: ${{ vars.SIGNING_DEPLOY_BAO_PATH }}
-          SIGNING_WORKER_NAME: ${{ vars.SIGNING_WORKER_NAME }}
-          SIGNING_ROUTE: ${{ vars.SIGNING_ROUTE }}
-          SIGNING_D1_DATABASE_NAME: ${{ vars.SIGNING_D1_DATABASE_NAME }}
-          SIGNING_D1_DATABASE_ID: ${{ vars.SIGNING_D1_DATABASE_ID }}
-          SIGNING_R2_BUCKET: ${{ vars.SIGNING_R2_BUCKET }}
-          ADMIN_ACCESS_ISSUER: ${{ vars.ADMIN_ACCESS_ISSUER }}
-          ADMIN_ACCESS_AUDIENCE: ${{ vars.ADMIN_ACCESS_AUDIENCE }}
-          MDM_VENDOR_SPKI_SHA256: ${{ vars.MDM_VENDOR_SPKI_SHA256 }}
-          SIGNING_LOG_DESTINATION: ${{ vars.SIGNING_LOG_DESTINATION }}
-          SIGNING_OTLP_ENDPOINT: ${{ vars.SIGNING_OTLP_ENDPOINT }}
-          SIGNING_SECRETS_STORE_ID: ${{ vars.SIGNING_SECRETS_STORE_ID }}
-          SIGNING_OTLP_SECRET_NAME: ${{ vars.SIGNING_OTLP_SECRET_NAME }}
+          TS_WIF_CLIENT_ID: ${{ secrets.TS_WIF_CLIENT_ID }}
+          TS_WIF_AUDIENCE: ${{ secrets.TS_WIF_AUDIENCE }}
+          SIGNING_DEPLOY_BAO_ADDR: ${{ secrets.SIGNING_DEPLOY_BAO_ADDR }}
+          SIGNING_DEPLOY_BAO_ROLE: ${{ secrets.SIGNING_DEPLOY_BAO_ROLE }}
+          SIGNING_DEPLOY_BAO_PATH: ${{ secrets.SIGNING_DEPLOY_BAO_PATH }}
+          SIGNING_WORKER_NAME: ${{ secrets.SIGNING_WORKER_NAME }}
+          SIGNING_ROUTE: ${{ secrets.SIGNING_ROUTE }}
+          SIGNING_D1_DATABASE_NAME: ${{ secrets.SIGNING_D1_DATABASE_NAME }}
+          SIGNING_D1_DATABASE_ID: ${{ secrets.SIGNING_D1_DATABASE_ID }}
+          SIGNING_R2_BUCKET: ${{ secrets.SIGNING_R2_BUCKET }}
+          ADMIN_ACCESS_ISSUER: ${{ secrets.ADMIN_ACCESS_ISSUER }}
+          ADMIN_ACCESS_AUDIENCE: ${{ secrets.ADMIN_ACCESS_AUDIENCE }}
+          MDM_VENDOR_SPKI_SHA256: ${{ secrets.MDM_VENDOR_SPKI_SHA256 }}
+          SIGNING_LOG_DESTINATION: ${{ secrets.SIGNING_LOG_DESTINATION }}
+          SIGNING_OTLP_ENDPOINT: ${{ secrets.SIGNING_OTLP_ENDPOINT }}
+          SIGNING_SECRETS_STORE_ID: ${{ secrets.SIGNING_SECRETS_STORE_ID }}
+          SIGNING_OTLP_SECRET_NAME: ${{ secrets.SIGNING_OTLP_SECRET_NAME }}
         run: just production-config </dev/null
 
       # Locked dependencies go in before the credential is read, so no install script runs with
@@ -87,18 +88,18 @@ jobs:
       # CLOUDFLARE_ACCOUNT_ID. The reader exports both as masked environment variables.
       #
       # The runner joins the tailnet as a short-lived node through a federated identity. Its
-      # client id and audience are identifiers, not secrets.
+      # client id and audience are identifiers, masked like the rest.
       #
       # Placed after the checks above, so an outage of the store does not hide a broken commit
       # and a broken commit never asks for the credential.
       - name: Read the deploy credential from OpenBao
-        uses: rknightion/.github/.github/actions/bao-secret@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
+        uses: rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
         with:
-          role: ${{ vars.SIGNING_DEPLOY_BAO_ROLE }}
-          path: ${{ vars.SIGNING_DEPLOY_BAO_PATH }}
-          bao-addr: ${{ vars.SIGNING_DEPLOY_BAO_ADDR }}
-          tailscale-client-id: ${{ vars.TS_WIF_CLIENT_ID }}
-          tailscale-audience: ${{ vars.TS_WIF_AUDIENCE }}
+          role: ${{ secrets.SIGNING_DEPLOY_BAO_ROLE }}
+          path: ${{ secrets.SIGNING_DEPLOY_BAO_PATH }}
+          bao-addr: ${{ secrets.SIGNING_DEPLOY_BAO_ADDR }}
+          tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
+          tailscale-audience: ${{ secrets.TS_WIF_AUDIENCE }}
           join-tailnet: "true"
 
       # Schema before code: a failed migration leaves the live Worker untouched.
@@ -111,8 +112,12 @@ jobs:
           wranglerVersion: "4.176.2"
           command: d1 migrations apply REGISTRY --remote --config wrangler.production.toml
 
+      # At its normal level wrangler lists every binding and the version id. It cuts long values
+      # short, and GitHub masks only a whole value. Warnings and errors still show.
       - name: Deploy to Cloudflare Workers
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env:
+          WRANGLER_LOG: warn
         with:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}

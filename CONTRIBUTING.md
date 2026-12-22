@@ -17,7 +17,7 @@ D1 registry. `just setup` expects Node 26 and `just` 1.58 and installs the rest 
 the workflow, `tsc --noEmit`, `wrangler deploy --dry-run` and the Vitest suite. It needs no secrets and
 no network beyond the npm registry. Tests use their own throwaway keypair; never read, print or copy
 the real vendor key, which only an operator places. A pull request never deploys: the deploy workflow
-runs only for `main`, and only where the repository's deployment variables are set.
+runs only for `main`, and only where the repository has switched it on.
 <!-- vended:repo-facts:end -->
 
 ## Get set up

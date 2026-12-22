@@ -171,17 +171,18 @@ The repository holds one deploy workflow, `.github/workflows/deploy.yml`. It run
 changes and when you start it by hand from `main`. It never runs for a pull request. It applies
 the registry schema and then deploys, as `just db-migrate` and `just deploy` do.
 
-The workflow names no deployment. It reads every value from the variables of the repository it
-runs in, and it writes `wrangler.production.toml` from them at run time. Until `SIGNING_WORKER_NAME`
-is set, the job is skipped, which is what happens in a fork or a copy. Once it is set, a required
-variable that is missing or malformed makes the first step fail, name the variable and deploy
-nothing.
+The workflow names no deployment. It reads every value from the Actions secrets of the repository it
+runs in, and it writes `wrangler.production.toml` from them at run time. Until the Actions variable
+`SIGNING_DEPLOY_ENABLED` is `true`, the job is skipped, which is what happens in a fork or a copy.
+Once it is, a required value that is missing or malformed makes the configuration step fail, name
+the secret and deploy nothing.
 
-If you deploy by hand, leave `SIGNING_WORKER_NAME` unset in your copy and the workflow does nothing.
+If you deploy by hand, leave `SIGNING_DEPLOY_ENABLED` unset in your copy and the workflow does nothing.
 
-The workflow stores no secret in GitHub. To use it as it is, you need:
+The deploy credential and the Worker's own secrets are not stored in GitHub. To use the workflow as it
+is, you need:
 
-- Your own copy of this repository, where you control the Actions variables.
+- Your own copy of this repository, where you control the Actions secrets and variables.
 - An OpenBao server with a KV version 2 mount named `secret`. One record in it holds the keys
   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The token must be able to deploy the Worker
   and apply D1 migrations in your account, and no more.
@@ -195,9 +196,11 @@ If you keep the deploy credential somewhere else, replace the step named "Read t
 credential from OpenBao" with one that exports the same two environment variables. Nothing else in
 the workflow changes.
 
-Set these as Actions variables on the repository. They are identifiers, not secrets.
+Set these as Actions secrets on the repository. They are identifiers, not credentials. Store them as
+secrets because GitHub masks a secret in a log and prints a variable, and the log of a public
+repository is public.
 
-| Variable | Value |
+| Secret | Value |
 | --- | --- |
 | `TS_WIF_CLIENT_ID` | Client id of the Tailscale federated identity |
 | `TS_WIF_AUDIENCE` | Audience of the Tailscale federated identity |
@@ -213,24 +216,31 @@ Set these as Actions variables on the repository. They are identifiers, not secr
 | `ADMIN_ACCESS_AUDIENCE` | As above |
 | `MDM_VENDOR_SPKI_SHA256` | As above |
 
-These are optional. Set all three of the trace export variables or none.
+These are optional. Set all three of the trace export values or none.
 
-| Variable | Value |
+| Secret | Value |
 | --- | --- |
 | `SIGNING_LOG_DESTINATION` | Name of a Workers Logs destination. Without it, logs stay in Workers Logs |
 | `SIGNING_OTLP_ENDPOINT` | OTLP/HTTP base URL for traces |
 | `SIGNING_SECRETS_STORE_ID` | Id of the Secrets Store that holds the collector's authorisation |
 | `SIGNING_OTLP_SECRET_NAME` | Name of that secret in the store |
 
+Then set the Actions variable `SIGNING_DEPLOY_ENABLED` to `true`. It is the only variable the workflow
+reads. The log shows it, and it holds nothing else.
+
 The workflow never places the three Worker secrets. Place them by hand as in [Deploy](#deploy),
 after the first run has created the Worker. Until they are set, `/sign` answers `503`.
 
-The same variables work on a workstation. Export them and run `just production-config` to write
+The same names work as environment variables on a workstation. Export them and run `just production-config` to write
 `wrangler.production.toml`, then deploy by hand.
 
-The log of a workflow run shows the variable values and the bindings that `wrangler` lists. In a
-public repository, that log is public. None of the values is a secret. If you would still rather
-not publish them, keep your copy private or deploy by hand.
+The deploy step runs `wrangler` with `WRANGLER_LOG` set to `warn`, so its log shows warnings and
+errors but not the list of bindings or the version id. `wrangler` cuts long values short in that
+list, and GitHub masks only a whole value. To see the deployed version, use the Cloudflare dashboard
+or `npx wrangler deployments list --config wrangler.production.toml`.
+
+A log written before you moved a value from a variable to a secret still shows it. Delete those runs
+before you make a repository public.
 
 ## Check the service
 

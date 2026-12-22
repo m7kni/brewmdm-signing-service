@@ -25,8 +25,8 @@ detail: write the shape, not the instance. Land by pull request only. Never name
   `check` job, and on a pull request `pr-metadata-success` (acceptance evidence, backlog freeze,
   zizmor), which lives in its own workflow.
 - A deployment and its secrets are its operator's. `deploy.yml` deploys on a push to `main`, and
-  only where the repository's deployment variables are set, so a merge is a deploy: say so before
-  landing. No lane dispatches it, sets or reads those variables, or runs `wrangler deploy` or
+  only where the repository's variable `SIGNING_DEPLOY_ENABLED` is `true`, so a merge is a deploy: say
+  so before landing. No lane dispatches it, sets or reads its variable or secrets, or runs `wrangler deploy` or
   `db-migrate`.
 - Every pull request job runs on a standard GitHub-hosted image (see `.github/hosted-ci.md`); never add
   a self-hosted label.

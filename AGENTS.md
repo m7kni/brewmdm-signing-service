@@ -54,7 +54,7 @@ product.** Signing inside the control plane is a licence breach, and moving rout
 - The vendor pin (`MDM_VENDOR_SPKI_SHA256`), the Access issuer and audience, the route and the
   database id are deployment configuration, kept in `wrangler.production.toml` (ignored by Git).
   The default `wrangler.toml` keeps them empty, and a test in `test/worker.spec.ts` holds it there.
-  The deploy workflow takes them from repository variables, and `just production-config` writes the
+  The deploy workflow takes them from repository secrets, so its log masks them, and `just production-config` writes the
   file from them (`tools/render-production-config.ts`, held by `test/production-config.spec.ts`).
 - A public key fingerprint proves that two copies match without handling the key.
 - Rotation moves both copies together. Losing both cannot be recovered without a new Apple vendor
@@ -73,7 +73,7 @@ product.** Signing inside the control plane is a licence breach, and moving rout
 `just check` is the gate; `just lint` runs actionlint on the workflows. Every job runs on a standard
 GitHub-hosted image (`.github/hosted-ci.md`): never add a self-hosted label. `deploy.yml` is the only
 deploy job. It runs for `main` only, never for a pull request, and it names no deployment: every
-value comes from a repository variable. Never dispatch it, and never set or read those variables, from a lane. `just setup` installs a `.githooks/pre-push` hook that runs `just privacy` (the hub-owned `.github/privacy/sweep` over the lines the branch adds) and then `just check-fast` (format, lint, typecheck and unit tests, no bundle dry-run); it does not replace the gate. Two CI checks are required:
+value comes from a repository secret, because the log is public and prints a variable. The one variable, `SIGNING_DEPLOY_ENABLED`, switches the job on. Never dispatch it, and never set or read those settings, from a lane. `just setup` installs a `.githooks/pre-push` hook that runs `just privacy` (the hub-owned `.github/privacy/sweep` over the lines the branch adds) and then `just check-fast` (format, lint, typecheck and unit tests, no bundle dry-run); it does not replace the gate. Two CI checks are required:
 **`ci-success`**, the aggregator in `ci.yml` that needs `check` (job ID `check`, which runs the gate),
 and **`pr-metadata-success`**, the aggregator in `pr-metadata.yml` over the acceptance evidence,
 backlog freeze and zizmor checks. It does not rerun when a pull request's title or body is edited: push, or re-run it.
