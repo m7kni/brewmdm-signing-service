@@ -93,7 +93,7 @@ jobs:
       # Placed after the checks above, so an outage of the store does not hide a broken commit
       # and a broken commit never asks for the credential.
       - name: Read the deploy credential from OpenBao
-        uses: rknightion/.github/.github/actions/bao-secret@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
+        uses: rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
         with:
           role: ${{ secrets.SIGNING_DEPLOY_BAO_ROLE }}
           path: ${{ secrets.SIGNING_DEPLOY_BAO_PATH }}
