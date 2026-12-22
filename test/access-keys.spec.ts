@@ -15,7 +15,7 @@ let issuer = "";
 let now = 0;
 let published: Signer[] = [];
 let fetches: RequestInit[] = [];
-let respond: () => Response;
+let respond: (init: RequestInit) => Response | Promise<Response>;
 
 async function signer(kid: string): Promise<Signer> {
   const pair = (await crypto.subtle.generateKey(
@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     expect(input).toBe(`${issuer}/cdn-cgi/access/certs`);
     fetches.push(init as RequestInit);
-    return respond();
+    return respond(init as RequestInit);
   });
 });
 
@@ -106,6 +106,36 @@ it("accepts a new key at once after a rotation, reading past the shared cache", 
   expect(await read(first)).toBe(200);
   expect(await read(second)).toBe(200);
   expect(fetches).toHaveLength(2);
+});
+
+it("keeps a refreshed set when an older read of the keys finishes later", async () => {
+  // The first request's read hangs, and in the end brings the set from before the rotation.
+  let release = (_reply: Response) => {};
+  const held = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  let start = () => {};
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  respond = () => {
+    start();
+    return held;
+  };
+  const slow = read(second);
+  await started;
+
+  // Meanwhile another request gets the old set from the shared cache, then the new one.
+  respond = (init) =>
+    Response.json({ keys: init.cache === "no-store" ? [first.jwk, second.jwk] : [first.jwk] });
+  expect(await read(second)).toBe(200);
+
+  release(Response.json({ keys: [first.jwk] }));
+  const late = await slow;
+  // The new key still works, for later requests and for the one whose read was late.
+  expect(await read(second)).toBe(200);
+  expect(late).toBe(200);
+  expect(fetches).toHaveLength(3);
 });
 
 it("reads the keys once more for unknown key ids, then not again until the cooldown ends", async () => {
