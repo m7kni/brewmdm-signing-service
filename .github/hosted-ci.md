@@ -8,8 +8,8 @@ check runs. Keep public contributions closed until you verify these settings:
   A waiting job is not a pass.
 - Keep private runner access disabled, including repository runners.
 - Require approval for all outside collaborators. Keep fork tokens read-only, with no secrets or
-  write access. This repository stores no secret and has no environment: check that this is still
-  true, and that no deployment identity trusts a pull request ref.
+  write access. This repository has no environment, and its only secrets are the deployment values
+  the deploy masks in its log, none of them a credential: check that this is still true, and that no deployment identity trusts a pull request ref.
 - Keep `ci-success` and `pr-metadata-success` required. Require `Trusted workflow lint` from
   [Workflow policy](workflows/workflow-policy.yml) in an active ruleset for `main`, with GitHub
   Actions as the source. Keep actionlint and zizmor enforcing. A required status name alone can be
@@ -33,8 +33,10 @@ workflow omits the check. Do not grant private runner access to clear a queue.
 never for a pull request. It uses a hosted runner that joins the tailnet through a federated
 identity, and an OpenBao role that must admit only this repository's deploy workflow on `main`
 from a GitHub-hosted runner. Every deployment value, the place of the deploy credential included,
-is a repository variable, so the tree names no deployment. A fork has none of the variables: its
-deploy job is skipped and reads no credential. With `SIGNING_WORKER_NAME` set and another variable
-missing, the job fails at the configuration step and reads no credential. Keep it the only deploy job,
+is a repository secret, so the tree names no deployment and the log masks each value. A fork has
+neither the secrets nor the variable `SIGNING_DEPLOY_ENABLED`: its deploy job is skipped and reads
+no credential. With the variable set to `true` and a secret missing, the job fails at the
+configuration step and reads no credential. Do not turn a value back into a variable: the runner
+prints variables. Keep it the only deploy job,
 and never give it a pull request trigger. [The setup guide](../docs/self-hosting.md) lists the
-variables.
+secrets.

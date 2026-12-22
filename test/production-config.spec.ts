@@ -114,7 +114,7 @@ describe("deployment configuration from variables", () => {
       expect(one).toContain(name);
       for (const other of requiredDeployVariableNames)
         if (other !== name) expect(one).not.toContain(other);
-      // An empty or blank variable is a missing one: that is what an unset repository variable is.
+      // An empty or blank variable is a missing one: that is what an unset repository secret is.
       expect(problems({ ...required, [name]: "" })).toContain(name);
       expect(problems({ ...required, [name]: "  " })).toContain(name);
     }

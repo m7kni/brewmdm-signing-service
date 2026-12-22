@@ -2,7 +2,7 @@
  * Builds a deployment's wrangler configuration from the default one and a set of named
  * variables. Pure: it reads no file, environment or network, so the tests run it as it is.
  * tools/production-config.mjs is the command around it, and .github/workflows/deploy.yml and
- * docs/self-hosting.md say where the variables come from.
+ * docs/self-hosting.md say where the values come from.
  *
  * Every value is checked against a narrow shape before it is used. None of the shapes admits a
  * quote, a backslash or a line break, so no value can change the structure of the file. A value
