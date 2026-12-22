@@ -282,6 +282,7 @@ jobs:
           python3 -I - <<'PY'
           import os
           from pathlib import Path
+          import re
           import subprocess
           import tempfile
 
@@ -319,6 +320,46 @@ jobs:
           unapproved = reused.replace('./.github/workflows/called.yml',
                                        'example/ci/.github/workflows/check.yml@' + '1' * 40)
           unapproved += '    with:\n      runs-on: ubuntu-24.04\n'
+
+          # Stand in for the shared workflow hub. Its audited contents are
+          # synthetic, so give a copy of the collector their blob ids.
+          scratch = tempfile.TemporaryDirectory()
+          hub = Path(scratch.name) / 'hub'
+          shared = '.github/workflows/ac-evidence.yml'
+
+          def hub_git(*args):
+              return subprocess.check_output(['git', '-C', hub, '-c', 'user.name=Workflow Fixture',
+                                              '-c', 'user.email=fixture@example.invalid', *args], text=True).strip()
+
+          def hub_commit(name, data):
+              path = hub / name
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(data, encoding='utf-8')
+              hub_git('add', '--', name)
+              hub_git('commit', '--quiet', '-m', 'Fixture hub')
+              return hub_git('rev-parse', 'HEAD')
+
+          hub.mkdir()
+          hub_git('init', '--quiet', '--template=', '--initial-branch=main')
+          hub_git('config', 'uploadpack.allowFilter', 'true')
+          audited = hub_commit(shared, called)
+          blob = hub_git('rev-parse', f'{audited}:{shared}')
+          released = hub_commit('CHANGELOG.md', 'Release\n')
+          hub_git('tag', 'v1.0.0')
+          altered = hub_commit(shared, called + '# Changed\n')
+          hub_git('checkout', '--quiet', '-b', 'outside', released)
+          outside = hub_commit('CHANGELOG.md', 'Not on main\n')
+          patched = Path(scratch.name) / 'collector'
+          patched.write_text(re.sub(r"('ac-evidence\.yml' => %w\[)[^\]]*", lambda match: match[1] + blob,
+                                    collector.read_text(encoding='utf-8')), encoding='utf-8')
+          collector = patched
+
+          def pinned(ref):
+              return unapproved.replace('example/ci/.github/workflows/check.yml@' + '1' * 40,
+                                        f'rknightion/.github/{shared}@{ref}')
+
+          unreadable = 'unreadable shared workflow hub'
+          not_commit = 'Shared workflow ac-evidence.yml must be pinned to a full commit'
           fixtures = [
               ('resolved local action', {workflow: caller, action: manifest}, {}, None),
               ('missing local action', {workflow: caller}, {}, 'Expected exactly one collected local action manifest'),
@@ -334,6 +375,18 @@ jobs:
               ('local reusable runner', {workflow: reused, '.github/workflows/called.yml': called,
                                          action: manifest}, {}, 'Expected an approved GitHub-hosted runner'),
               ('unapproved remote reusable', {workflow: unapproved}, {}, 'Expected an approved GitHub-hosted runner'),
+              ('shared workflow repin', {workflow: pinned(audited)}, {workflow: pinned(released)}, None),
+              ('shared workflow changed', {workflow: pinned(audited)}, {workflow: pinned(altered)},
+               'Shared workflow ac-evidence.yml changed at the pinned commit and needs a new audit'),
+              ('shared workflow off main', {workflow: pinned(audited)}, {workflow: pinned(outside)},
+               "Shared workflow ac-evidence.yml is pinned to a commit outside the hub's main branch"),
+              ('shared workflow tag', {workflow: pinned(audited)}, {workflow: pinned('v1.0.0')}, not_commit),
+              ('shared workflow branch', {workflow: pinned(audited)}, {workflow: pinned('main')}, not_commit),
+              (unreadable, {workflow: pinned(audited)}, {workflow: pinned(released)},
+               'Could not read the shared workflow hub'),
+              ('shared workflow private runner', {workflow: pinned(audited)},
+               {workflow: pinned(released).replace('ubuntu-24.04', 'fixture-runner')},
+               'Expected an approved GitHub-hosted runner'),
               ('waiver dependency repin', {workflow: waived}, {workflow: repinned}, None),
               ('waiver trigger move', {workflow: waived},
                {workflow: waived.replace('[push, pull_request]', 'pull_request_target')},
@@ -372,7 +425,11 @@ jobs:
                   head = git('commit-tree', tree, '-p', base, '-m', 'Fixture head')
                   merge = git('commit-tree', tree, '-p', base, '-p', head, '-m', 'Fixture merge')
                   git('reset', '--quiet', '--soft', merge)
-                  result = subprocess.run(['bash', collector], cwd=root, env={**os.environ, 'BASE': base},
+                  source = root / 'missing' if label == unreadable else hub
+                  env = {**os.environ, 'BASE': base, 'GIT_CONFIG_COUNT': '1',
+                         'GIT_CONFIG_KEY_0': f'url.{source.as_uri()}.insteadOf',
+                         'GIT_CONFIG_VALUE_0': 'https://github.com/rknightion/.github.git'}
+                  result = subprocess.run(['bash', collector], cwd=root, env=env,
                                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
               if expected is None and result.returncode != 0:
                   failures.append(f'{label}: expected policy acceptance\n{result.stdout}')
