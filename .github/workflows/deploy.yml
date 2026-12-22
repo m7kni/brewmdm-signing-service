@@ -109,7 +109,7 @@ jobs:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
           # Exactly the wrangler in package-lock.json, which the gate's dry-run build uses.
-          wranglerVersion: "4.176.2"
+          wranglerVersion: "4.177.0"
           command: d1 migrations apply REGISTRY --remote --config wrangler.production.toml
 
       # At its normal level wrangler lists every binding and the version id. It cuts long values
@@ -121,5 +121,5 @@ jobs:
         with:
           apiToken: ${{ env.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.176.2"
+          wranglerVersion: "4.177.0"
           command: deploy --config wrangler.production.toml
