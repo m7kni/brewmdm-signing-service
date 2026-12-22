@@ -116,10 +116,12 @@ export function adminClient(guard: typeof submitOnce): void {
 
   // Only the newest refresh may write, so a slow earlier answer cannot restore old records.
   let newestRefresh = 0;
+  // The pages of the tables on show. Every refresh asks for the same ones.
+  let view = "/admin";
   const refresh = async (): Promise<void> => {
     newestRefresh += 1;
     const current = newestRefresh;
-    const parsed = new page.DOMParser().parseFromString(await request("/admin"), "text/html");
+    const parsed = new page.DOMParser().parseFromString(await request(view), "text/html");
     const records = parsed.querySelector("#registry");
     if (!records) throw new Error("The records could not be read. Try again.");
     if (current === newestRefresh) registry.replaceChildren(...records.childNodes);
@@ -180,6 +182,8 @@ export function adminClient(guard: typeof submitOnce): void {
       notice.textContent = "";
       await request("/admin/api/customers", Object.fromEntries(new page.FormData(customerForm)));
       customerForm.reset();
+      // A new customer is on the newest page.
+      view = "/admin";
       notice.textContent = "Customer saved.";
       void refreshAfterChange();
     });
@@ -187,6 +191,14 @@ export function adminClient(guard: typeof submitOnce): void {
 
   registry.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-action]");
+    if (button?.dataset.action === "page") {
+      const path = button.dataset.path ?? "/admin";
+      void guard(refreshForm, async () => {
+        view = path;
+        await refresh();
+        find("#registry-heading").focus();
+      });
+    }
     if (button?.dataset.action === "issue") openDialog(issueDialog, issueForm, button);
     if (button?.dataset.action === "revoke") {
       find("#revoke-effect").textContent = button.dataset.effect ?? "";

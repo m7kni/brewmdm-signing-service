@@ -97,6 +97,9 @@ them, and the Worker checks the Access token again itself.
 3. Note the team origin, such as `https://<team>.cloudflareaccess.com`, and the application's
    audience (AUD) tag.
 
+Access rotates its signing keys by itself, and you have nothing to do when it does. The Worker keeps
+the public keys for 5 minutes, and reads them again when a token names a key it does not have.
+
 ## Write your configuration
 
 The default `wrangler.toml` names no deployment, and the tests hold it that way. Copy it and edit
@@ -272,14 +275,22 @@ plane, so that you can revoke one without the others.
 | `Authorization` | `Bearer bmv1.<id>.<secret>`, as the admin page issued it |
 | Body | A DER PKCS#10 request with an RSA 2048 key, signed with SHA-256, at most 16384 bytes |
 
-| Answer | Meaning |
-| --- | --- |
-| `200`, `text/plain` | One line of base64, at most 65536 bytes: the upload file |
-| `400` | The body is not an acceptable certificate request |
-| `401` | The credential is unknown, revoked, expired or used up, or the customer is revoked |
-| `404` | Another method or content type |
-| `429` | The credential has reached its signing quota for the window |
-| `503` | The service could not sign. The log line `signing failed` names the stage |
+A successful call answers `200` with `Content-Type: text/plain`. The body is one line of base64, at
+most 65536 bytes: the upload file.
+
+A refusal carries its code in the `Error-Code` header, and a sentence for a person in the body.
+Decide on the status or the code. The sentences can change.
+
+| Status | `Error-Code` | Cause |
+| --- | --- | --- |
+| `400` | `invalid_certificate_request` | The body is not an acceptable certificate request |
+| `401` | `credential_refused` | The credential is missing, malformed, unknown, revoked or expired, or its customer is revoked. The answer does not say which |
+| `401` | `lifetime_limit_reached` | The credential has signed as often as its lifetime limit allows. Issue a new one |
+| `405` | `method_not_allowed` | The method is not `POST` |
+| `413` | `request_too_large` | The body is larger than 16384 bytes |
+| `415` | `unsupported_media_type` | The `Content-Type` is not `application/pkcs10` |
+| `429` | `signing_quota_reached` | The credential has reached its signing quota for the window. `Retry-After` gives the seconds until it can sign again |
+| `503` | `signing_unavailable` | The service could not sign. The log line `signing failed` names the stage |
 
 ## Limit who can reach it
 
@@ -296,7 +307,13 @@ for `/sign` on your hostname. If your control planes call from known addresses, 
   empty or malformed. `secrets_missing` means the certificate or key secret is not set.
 - **Backups.** A daily job writes `backups/YYYY-MM-DD.json` to the bucket. `POST /admin/api/backup`
   does the same on demand, and `just db-export <path>` writes a SQL export to a local file.
-- **Audit.** `GET /admin/api/audits` returns every signing. Audit rows cannot be changed or deleted.
+- **Audit.** `GET /admin/api/export` returns every record, with every signing. Audit rows cannot be
+  changed or deleted.
+- **Listings.** `GET /admin/api/customers`, `/admin/api/credentials` and `/admin/api/audits` return
+  pages of 100 records, newest first, as `{"items": [...], "next_cursor": "..."}`. Pass
+  `next_cursor` back as `?cursor=` to get the next, older page. It is `null` on the last page.
+- **Admin errors.** An invalid field answers `400` and the body names each bad field and what it
+  accepts. A record that is already revoked answers `409`, and one that does not exist `404`.
 - **Updates.** Pull the new revision, compare `wrangler.toml` with your copy, then run
   `just db-migrate` and `just deploy`. Apply the schema before the code. With the workflow, a
   change to `main` does both.

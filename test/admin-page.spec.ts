@@ -1,68 +1,16 @@
-import { applyD1Migrations, env } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { submitOnce } from "../worker/admin-client";
-import { admin, type SigningEnv } from "../worker/index";
+import { callAdmin, signInAdmin } from "./admin-session";
 
-const origin = "https://signing.example.test";
-const access = { issuer: "https://access.example.test", audience: "signing-admin-test" };
-const serviceEmail = "signing-admin@example.test";
-const bindings: SigningEnv = { REGISTRY: env.REGISTRY, ADMIN_SERVICE_EMAIL: serviceEmail };
-const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
-const encoder = new TextEncoder();
-let jwt = "";
-let publicJwk: JsonWebKey;
-
-function base64Url(value: Uint8Array): string {
-  return btoa(String.fromCharCode(...value))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "");
-}
-
-beforeAll(async () => {
-  await applyD1Migrations(env.REGISTRY, env.TEST_MIGRATIONS);
-  const key = (await crypto.subtle.generateKey(
-    { ...algorithm, modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1) },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  publicJwk = (await crypto.subtle.exportKey("jwk", key.publicKey)) as JsonWebKey;
-  const claims = {
-    iss: access.issuer,
-    aud: access.audience,
-    email: serviceEmail,
-    exp: Math.floor(Date.now() / 1000) + 600,
-  };
-  const body = [{ alg: "RS256", kid: "test" }, claims]
-    .map((part) => base64Url(encoder.encode(JSON.stringify(part))))
-    .join(".");
-  const signature = await crypto.subtle.sign(algorithm, key.privateKey, encoder.encode(body));
-  jwt = `${body}.${base64Url(new Uint8Array(signature))}`;
-});
+beforeAll(signInAdmin);
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Call the admin route as the signed-in admin identity. */
-async function call(path: string, body?: unknown): Promise<Response> {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json({ keys: [{ ...publicJwk, kid: "test" }] }),
-  );
-  const request = new Request(`${origin}${path}`, {
-    headers: {
-      "cf-access-jwt-assertion": jwt,
-      "content-type": "application/json",
-      origin,
-      "sec-fetch-site": "same-origin",
-    },
-    ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-  });
-  return admin(request, bindings, path, access);
-}
-
 async function createCustomer(enterpriseName: string, notes = ""): Promise<string> {
-  const created = await call("/admin/api/customers", {
+  const created = await callAdmin("/admin/api/customers", {
     enterprise_name: enterpriseName,
     contact_name: "Ada Example",
     contact_email: "ada@example.test",
@@ -75,13 +23,13 @@ async function createCustomer(enterpriseName: string, notes = ""): Promise<strin
 }
 
 async function issueCredential(customer: string, options: object) {
-  const issued = await call(`/admin/api/customers/${customer}/credentials`, options);
+  const issued = await callAdmin(`/admin/api/customers/${customer}/credentials`, options);
   expect(issued.status).toBe(201);
   return issued.json<{ id: string; credential: string }>();
 }
 
 async function page(): Promise<string> {
-  const reply = await call("/admin");
+  const reply = await callAdmin("/admin");
   expect(reply.status).toBe(200);
   expect(reply.headers.get("content-type")).toBe("text/html; charset=utf-8");
   return reply.text();
@@ -148,7 +96,7 @@ it("puts Issue and Revoke on the rows and shows a credential's uses beside its l
 it("offers no action on a revoked customer and marks its credentials", async () => {
   const customer = await createCustomer("Revoked Ltd");
   const { id } = await issueCredential(customer, {});
-  expect((await call(`/admin/api/customers/${customer}/revoke`, {})).status).toBe(204);
+  expect((await callAdmin(`/admin/api/customers/${customer}/revoke`, {})).status).toBe(204);
   const html = await page();
   expect(html).not.toContain(`/admin/api/customers/${customer}/`);
   expect(row(html, `/admin/api/credentials/${id}/revoke`)).toContain("<td>Customer revoked</td>");

@@ -1,8 +1,6 @@
 import { adminClient, submitOnce } from "./admin-client";
 import { escapeXml } from "./escape";
-
-/** Signings shown on the page. `GET /admin/api/export` returns all of them. */
-const RECENT_AUDITS = 100;
+import { type Cursors, type Page, pageStatement, type RegistryTable, toPage } from "./registry";
 
 type CustomerRow = {
   id: string;
@@ -35,30 +33,49 @@ type AuditRow = {
   artifact_sha256: string;
 };
 type Registry = {
-  customers: CustomerRow[];
-  credentials: CredentialRow[];
-  audits: AuditRow[];
+  customers: Page<CustomerRow>;
+  credentials: Page<CredentialRow>;
+  audits: Page<AuditRow>;
 };
 
-/** Read what the page shows. Credential digests are never selected. */
-export async function readRegistry(database: D1Database): Promise<Registry> {
+/** Read one page of each table. Credential digests are never selected. */
+export async function readRegistry(database: D1Database, cursors: Cursors): Promise<Registry> {
   const [customers, credentials, audits] = await database.batch([
-    database.prepare(
-      "SELECT id, enterprise_name, contact_name, contact_email, eligibility_category, verification_notes, verified_by, verified_at, revoked_at FROM verified_customers ORDER BY created_at DESC",
+    pageStatement(
+      database,
+      {
+        columns:
+          "id, enterprise_name, contact_name, contact_email, eligibility_category, verification_notes, verified_by, verified_at, revoked_at",
+        from: "verified_customers",
+        rowid: "rowid",
+      },
+      cursors.customers,
     ),
-    database.prepare(
-      "SELECT sc.id, vc.enterprise_name, vc.revoked_at AS customer_revoked_at, sc.created_at, sc.expires_at, sc.max_uses, sc.revoked_at, (SELECT COUNT(*) FROM signing_audits sa WHERE sa.credential_id = sc.id) AS uses FROM signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id ORDER BY sc.created_at DESC",
+    pageStatement(
+      database,
+      {
+        columns:
+          "sc.id, vc.enterprise_name, vc.revoked_at AS customer_revoked_at, sc.created_at, sc.expires_at, sc.max_uses, sc.revoked_at, (SELECT COUNT(*) FROM signing_audits sa WHERE sa.credential_id = sc.id) AS uses",
+        from: "signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id",
+        rowid: "sc.rowid",
+      },
+      cursors.credentials,
     ),
-    database
-      .prepare(
-        "SELECT signed_at, enterprise_name, contact_name, verified_by, credential_id, csr_sha256, artifact_sha256 FROM signing_audits ORDER BY signed_at DESC LIMIT ?",
-      )
-      .bind(RECENT_AUDITS),
+    pageStatement(
+      database,
+      {
+        columns:
+          "signed_at, enterprise_name, contact_name, verified_by, credential_id, csr_sha256, artifact_sha256",
+        from: "signing_audits",
+        rowid: "rowid",
+      },
+      cursors.audits,
+    ),
   ]);
   return {
-    customers: (customers?.results ?? []) as CustomerRow[],
-    credentials: (credentials?.results ?? []) as CredentialRow[],
-    audits: (audits?.results ?? []) as AuditRow[],
+    customers: toPage(customers),
+    credentials: toPage(credentials),
+    audits: toPage(audits),
   };
 }
 
@@ -122,26 +139,45 @@ function table(id: string, title: string, columns: string[], rows: string[]): st
   return `<h3 id="${id}">${title}</h3><div class="scroll" role="region" aria-labelledby="${id}" tabindex="0"><table aria-labelledby="${id}"><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
-function registryTables({ customers, credentials, audits }: Registry, now: string): string {
+/** Buttons that move one table to its newest or next older page and leave the others where they are. */
+function pager(name: RegistryTable, next: string | null, view: URLSearchParams): string {
+  const button = (label: string, cursor: string | null): string => {
+    const target = new URLSearchParams(view);
+    if (cursor === null) target.delete(name);
+    else target.set(name, cursor);
+    return `<button type="button" data-action="page" data-path="${escapeXml(`/admin?${target}`)}">${label}</button> `;
+  };
+  const newest = view.has(name) ? button(`Show newest ${name}`, null) : "";
+  return newest + (next === null ? "" : button(`Show older ${name}`, next));
+}
+
+function registryTables(
+  { customers, credentials, audits }: Registry,
+  view: URLSearchParams,
+  now: string,
+): string {
   return [
     table(
       "customers-title",
       "Customers",
       ["Enterprise", "Contact", "Category", "Notes", "Verified", "Status", "Actions"],
-      customers.map(customerRow),
+      customers.items.map(customerRow),
     ),
+    pager("customers", customers.next_cursor, view),
     table(
       "credentials-title",
       "Credentials",
       ["Credential", "Customer", "Issued", "Expires", "Uses", "Status", "Actions"],
-      credentials.map((credential) => credentialRow(credential, now)),
+      credentials.items.map((credential) => credentialRow(credential, now)),
     ),
+    pager("credentials", credentials.next_cursor, view),
     table(
       "audits-title",
-      `Signings (newest ${RECENT_AUDITS})`,
+      "Signing audits",
       ["Signed", "Customer", "Verified by", "Credential", "Request SHA-256", "Signed file SHA-256"],
-      audits.map(auditRow),
+      audits.items.map(auditRow),
     ),
+    pager("audits", audits.next_cursor, view),
   ].join("");
 }
 
@@ -171,7 +207,11 @@ function clientScript(): string {
 }
 
 /** The admin page. Stored values reach it only through `escapeXml`. */
-export function adminPage(registry: Registry, now: string = new Date().toISOString()): string {
+export function adminPage(
+  registry: Registry,
+  view: URLSearchParams,
+  now: string = new Date().toISOString(),
+): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BrewMDM vendor signing</title><style>${STYLE}</style></head><body><main><h1>Vendor signing registry</h1>
 <section aria-labelledby="new-credentials-title"><h2 id="new-credentials-title">New credentials</h2><p>A new credential is shown here once, until you dismiss it. Store it before you dismiss it or leave this page.</p><div id="new-credentials"></div></section>
 <template id="credential-card"><article><h3 tabindex="-1"></h3><code></code><button type="button" data-action="copy">Copy credential</button> <button type="button" data-action="dismiss">Dismiss</button><p role="status"></p></article></template>
@@ -189,7 +229,7 @@ export function adminPage(registry: Registry, now: string = new Date().toISOStri
 <button type="submit" data-busy="Saving...">Save verification</button><p role="alert"></p></form>
 <section aria-labelledby="registry-heading"><h2 id="registry-heading" tabindex="-1">Registry</h2><p id="notice" role="status"></p>
 <form id="refresh"><button type="submit" data-busy="Refreshing...">Refresh records</button> <a href="/admin/api/export" download="vendor-signing-registry.json">Export JSON</a><p role="alert"></p></form>
-<div id="registry">${registryTables(registry, now)}</div></section>
+<div id="registry">${registryTables(registry, view, now)}</div></section>
 <dialog id="issue-dialog" aria-labelledby="issue-title"><form id="issue"><h2 id="issue-title">Issue a credential for <span data-name></span></h2>
 <label for="expires_in_days">Days until it expires (1 to 365)</label><input id="expires_in_days" name="expires_in_days" type="number" min="1" max="365" value="365" required>
 <label for="max_uses">Maximum signings, 1 to 1000 (optional)</label><input id="max_uses" name="max_uses" type="number" min="1" max="1000">
