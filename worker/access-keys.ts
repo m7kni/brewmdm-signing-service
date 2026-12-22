@@ -21,7 +21,7 @@ export async function accessKey(
 ): Promise<CryptoKey | null> {
   let current = keySets.get(issuer);
   if (!current || Date.now() - current.loadedAt >= KEYS_TTL_MS)
-    current = await loadKeys(issuer, fetcher, { cf: { cacheTtl: 300, cacheEverything: true } });
+    current = await loadKeys(issuer, fetcher, "shared cache");
   const known = current.keys.get(kid);
   if (known) return known;
 
@@ -30,15 +30,24 @@ export async function accessKey(
     return null;
   // Set before the read, so requests that arrive meanwhile, and a failed read, count too.
   lastRefresh.set(issuer, now);
-  return (await loadKeys(issuer, fetcher, { cache: "no-store" })).keys.get(kid) ?? null;
+  return (await loadKeys(issuer, fetcher, "issuer")).keys.get(kid) ?? null;
 }
 
-/** Read and import the issuer's keys. Throws, and keeps the set in hand, when they cannot be read. */
+/**
+ * Read and import the issuer's keys. Throws, and keeps the set in hand, when they cannot be read.
+ * Requests do not wait for each other's reads, because a Worker request cannot rely on I/O that
+ * another request started. So a read through the shared cache, which can be older, gives way to any
+ * set stored while it ran. The cooldown is longer than a read may take, so two reads straight from
+ * the issuer never overlap.
+ */
 async function loadKeys(
   issuer: string,
   fetcher: typeof fetch,
-  caching: RequestInit,
+  source: "shared cache" | "issuer",
 ): Promise<KeySet> {
+  const before = keySets.get(issuer);
+  const caching: RequestInit =
+    source === "issuer" ? { cache: "no-store" } : { cf: { cacheTtl: 300, cacheEverything: true } };
   const reply = await fetcher(`${issuer}/cdn-cgi/access/certs`, {
     signal: AbortSignal.timeout(5_000),
     ...caching,
@@ -55,6 +64,8 @@ async function loadKeys(
       // One malformed key must not cost the others.
     }
   }
+  const stored = keySets.get(issuer);
+  if (source === "shared cache" && stored && stored !== before) return stored;
   const loaded = { keys, loadedAt: Date.now() };
   keySets.set(issuer, loaded);
   return loaded;
