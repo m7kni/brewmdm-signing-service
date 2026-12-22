@@ -1,0 +1,240 @@
+// The admin page's browser code. ./admin-page serves both functions as source text, so each must be
+// self-contained: no imports and no references to anything else in this module.
+
+interface FormPart {
+  textContent: string | null;
+  dataset: Record<string, string | undefined>;
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+}
+
+interface GuardedForm {
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+  querySelector(selector: string): FormPart | null;
+}
+
+/**
+ * Run a form's request unless one is already running. The submit button shows its `data-busy` label
+ * meanwhile, and a failure is written to the form's own alert.
+ */
+export async function submitOnce(form: GuardedForm, send: () => Promise<void>): Promise<void> {
+  if (form.getAttribute("aria-busy") === "true") return;
+  const button = form.querySelector('button[type="submit"]');
+  const alert = form.querySelector('[role="alert"]');
+  if (!button || !alert) return;
+  const label = button.textContent;
+  form.setAttribute("aria-busy", "true");
+  // Not `disabled`, which would drop keyboard focus.
+  button.setAttribute("aria-disabled", "true");
+  button.textContent = button.dataset.busy ?? label;
+  alert.textContent = "";
+  try {
+    await send();
+  } catch (error) {
+    alert.textContent = error instanceof Error ? error.message : String(error);
+  } finally {
+    button.textContent = label;
+    button.removeAttribute("aria-disabled");
+    form.removeAttribute("aria-busy");
+  }
+}
+
+// The Worker's types have no DOM, so this names the parts of it the page uses.
+interface PageEvent {
+  target: PageElement;
+  preventDefault(): void;
+}
+
+interface PageNode {
+  querySelector(selector: string): PageElement | null;
+  addEventListener(type: string, listener: (event: PageEvent) => void): void;
+}
+
+interface PageElement extends GuardedForm, PageNode {
+  textContent: string | null;
+  dataset: Record<string, string | undefined>;
+  childNodes: Iterable<PageElement>;
+  content: { cloneNode(deep: boolean): PageNode };
+  querySelector(selector: string): PageElement | null;
+  closest(selector: string): PageElement | null;
+  replaceChildren(...nodes: PageElement[]): void;
+  prepend(node: PageNode): void;
+  remove(): void;
+  focus(): void;
+  reset(): void;
+  showModal(): void;
+  close(): void;
+}
+
+interface BrowserPage {
+  document: PageNode;
+  navigator: { clipboard: { writeText(value: string): Promise<void> } };
+  DOMParser: new () => { parseFromString(text: string, type: string): PageNode };
+  FormData: new (form: PageElement) => Iterable<[string, string]>;
+  fetch(
+    path: string,
+    options: { method?: string; body?: string; headers: Record<string, string> },
+  ): Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+  addEventListener(type: string, listener: (event: PageEvent) => void): void;
+}
+
+/** Wire up the admin page. */
+export function adminClient(guard: typeof submitOnce): void {
+  const page = globalThis as unknown as BrowserPage;
+  const find = (selector: string, root: PageNode = page.document): PageElement => {
+    const element = root.querySelector(selector);
+    if (!element) throw new Error(`The page has no ${selector}`);
+    return element;
+  };
+  const registry = find("#registry");
+  const refreshForm = find("#refresh");
+  const customerForm = find("#customer");
+  const issueDialog = find("#issue-dialog");
+  const issueForm = find("#issue");
+  const revokeDialog = find("#revoke-dialog");
+  const revokeForm = find("#revoke");
+  const credentials = find("#new-credentials");
+  const notice = find("#notice");
+
+  const request = async (path: string, body?: unknown): Promise<string> => {
+    const reply = await page
+      .fetch(path, {
+        headers: { "content-type": "application/json" },
+        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      })
+      .catch(() => {
+        throw new Error(
+          "No answer from the service. Refresh the records to see whether the change was made before you try again. If this continues, sign in again in another tab.",
+        );
+      });
+    const text = await reply.text();
+    if (!reply.ok) throw new Error(text || `The request failed with status ${reply.status}.`);
+    return text;
+  };
+
+  // Only the newest refresh may write, so a slow earlier answer cannot restore old records.
+  let newestRefresh = 0;
+  const refresh = async (): Promise<void> => {
+    newestRefresh += 1;
+    const current = newestRefresh;
+    const parsed = new page.DOMParser().parseFromString(await request("/admin"), "text/html");
+    const records = parsed.querySelector("#registry");
+    if (!records) throw new Error("The records could not be read. Try again.");
+    if (current === newestRefresh) registry.replaceChildren(...records.childNodes);
+  };
+  // The change itself worked, so a failed refresh is reported beside the records, not on the form.
+  const refreshAfterChange = async (): Promise<void> => {
+    const alert = find('[role="alert"]', refreshForm);
+    alert.textContent = "";
+    try {
+      await refresh();
+    } catch {
+      alert.textContent =
+        "The change was saved, but the records below are out of date. Refresh them.";
+    }
+  };
+
+  const showCredential = (customer: string, secret: string): void => {
+    const card = find("#credential-card").content.cloneNode(true);
+    const article = find("article", card);
+    const heading = find("h3", card);
+    const status = find('[role="status"]', card);
+    heading.textContent = `Credential for ${customer}`;
+    find("code", card).textContent = secret;
+    find('[data-action="copy"]', card).addEventListener("click", async () => {
+      try {
+        await page.navigator.clipboard.writeText(secret);
+        status.textContent = "Copied.";
+      } catch {
+        status.textContent = "Copying failed. Select the credential and copy it yourself.";
+      }
+    });
+    find('[data-action="dismiss"]', card).addEventListener("click", () => {
+      article.remove();
+      find("#registry-heading").focus();
+    });
+    credentials.prepend(card);
+    heading.focus();
+  };
+
+  const openDialog = (dialog: PageElement, form: PageElement, row: PageElement): void => {
+    if (form.getAttribute("aria-busy") === "true") return;
+    form.reset();
+    find('[role="alert"]', form).textContent = "";
+    find("[data-name]", form).textContent = row.dataset.name ?? "";
+    form.dataset.path = row.dataset.path ?? "";
+    form.dataset.target = row.dataset.name ?? "";
+    dialog.showModal();
+  };
+
+  refreshForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void guard(refreshForm, refresh);
+  });
+
+  customerForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void guard(customerForm, async () => {
+      notice.textContent = "";
+      await request("/admin/api/customers", Object.fromEntries(new page.FormData(customerForm)));
+      customerForm.reset();
+      notice.textContent = "Customer saved.";
+      void refreshAfterChange();
+    });
+  });
+
+  registry.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-action]");
+    if (button?.dataset.action === "issue") openDialog(issueDialog, issueForm, button);
+    if (button?.dataset.action === "revoke") {
+      find("#revoke-effect").textContent = button.dataset.effect ?? "";
+      openDialog(revokeDialog, revokeForm, button);
+    }
+  });
+
+  issueForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void guard(issueForm, async () => {
+      const options: Record<string, number> = {};
+      for (const [name, value] of new page.FormData(issueForm))
+        if (value !== "") options[name] = Number(value);
+      const issued = JSON.parse(await request(issueForm.dataset.path ?? "", options)) as {
+        credential: string;
+      };
+      issueDialog.close();
+      showCredential(issueForm.dataset.target ?? "", issued.credential);
+      void refreshAfterChange();
+    });
+  });
+
+  revokeForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void guard(revokeForm, async () => {
+      notice.textContent = "";
+      await request(revokeForm.dataset.path ?? "", {});
+      revokeDialog.close();
+      notice.textContent = `Revoked: ${revokeForm.dataset.target ?? ""}.`;
+      find("#registry-heading").focus();
+      void refreshAfterChange();
+    });
+  });
+
+  for (const [dialog, form] of [
+    [issueDialog, issueForm],
+    [revokeDialog, revokeForm],
+  ] as const) {
+    find('[data-action="cancel"]', form).addEventListener("click", () => {
+      if (form.getAttribute("aria-busy") !== "true") dialog.close();
+    });
+    // Escape must not hide a request that is still running.
+    dialog.addEventListener("cancel", (event) => {
+      if (form.getAttribute("aria-busy") === "true") event.preventDefault();
+    });
+  }
+
+  page.addEventListener("beforeunload", (event) => {
+    if (credentials.querySelector("article")) event.preventDefault();
+  });
+}
