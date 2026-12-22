@@ -29,7 +29,9 @@ import {
   KeyUsageFlags,
   Pkcs10CertificateRequest,
 } from "@peculiar/x509";
+import { adminPage, readRegistry } from "./admin-page";
 import { APPLE_ROOT_CA_PEM, APPLE_WWDR_G3_PEM, vendorCertificateChain } from "./apple-chain";
+import { escapeXml } from "./escape";
 
 export type SigningPolicy = {
   vendorSPKI: string;
@@ -431,14 +433,6 @@ export async function validateCertificateRequest(csr: Uint8Array): Promise<Crypt
     throw new Error("CSR signature invalid");
   }
   return publicKey;
-}
-
-function escapeXml(value: string): string {
-  return value.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char] as string,
-  );
 }
 
 function plist(csr: Uint8Array, signature: Uint8Array, chain: string): Uint8Array {
@@ -886,7 +880,7 @@ export async function admin(
   )
     return response("Unauthorized", 401);
   if (pathname === "/admin" && request.method === "GET")
-    return response(adminPage(), 200, "text/html; charset=utf-8");
+    return response(adminPage(await readRegistry(env.REGISTRY)), 200, "text/html; charset=utf-8");
   if (request.method === "POST" && !mutationAllowed(request)) return response("Forbidden", 403);
   if (pathname === "/admin/api/customers" && request.method === "GET")
     return json(
@@ -1020,10 +1014,6 @@ export async function admin(
     return result.meta.changes === 1 ? response("", 204) : response("Not found", 404);
   }
   return response("Not found", 404);
-}
-
-function adminPage(): string {
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BrewMDM vendor signing</title><style>body{font-family:system-ui,sans-serif;max-width:70rem;margin:2rem auto;padding:0 1rem}form,section{margin-block:2rem}input,select{display:block;margin:.5rem 0;padding:.5rem;width:100%;max-width:30rem}button{padding:.5rem 1rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><main><h1>Vendor signing registry</h1><p>New credentials are shown once. Put them in deployment custody immediately.</p><form id="customer"><h2>Verify customer</h2><input name="enterprise_name" placeholder="Enterprise name" required><input name="contact_name" placeholder="Named contact" required><input name="contact_email" type="email" placeholder="Contact email" required><select name="eligibility_category" required><option value="enterprise">Commercial enterprise</option><option value="education">Educational institution</option><option value="government">Government agency</option></select><input name="verification_notes" placeholder="Verification notes (optional)"><input name="verified_by" placeholder="Verifier" required><button>Save verification</button></form><form id="credential"><h2>Issue credential</h2><input name="customer_id" placeholder="Verified customer UUID" required><input name="expires_in_days" type="number" min="1" max="365" value="365" placeholder="Expiry in days (1-365)"><input name="max_uses" type="number" min="1" max="1000" placeholder="Max uses (optional)"><button>Issue credential</button></form><form id="revoke"><h2>Revoke access</h2><label>Record type <select name="kind"><option value="customers">Customer verification</option><option value="credentials">Credential</option></select></label><input name="id" placeholder="Record UUID" required><button>Revoke record</button></form><section><h2>Registry</h2><button id="refresh">Refresh records</button> <a href="/admin/api/export" download="vendor-signing-registry.json">Export JSON</a><pre id="output"></pre></section></main><script>const output=document.querySelector('#output');const request=async(path,options={})=>{const response=await fetch(path,{...options,headers:{'content-type':'application/json',...(options.headers||{})}});const body=await response.text();if(!response.ok)throw new Error(body||response.statusText);return body?JSON.parse(body):null};document.querySelector('#customer').addEventListener('submit',async event=>{event.preventDefault();const form=new FormData(event.currentTarget);try{await request('/admin/api/customers',{method:'POST',body:JSON.stringify(Object.fromEntries(form))});await refresh()}catch(error){output.textContent=error.message}});document.querySelector('#credential').addEventListener('submit',async event=>{event.preventDefault();const form=new FormData(event.currentTarget);const id=form.get('customer_id');const payload={};const ttl=form.get('expires_in_days');if(ttl)payload.expires_in_days=Number(ttl);const maxUses=form.get('max_uses');if(maxUses)payload.max_uses=Number(maxUses);try{const result=await request('/admin/api/customers/'+encodeURIComponent(id)+'/credentials',{method:'POST',body:JSON.stringify(payload)});output.textContent='Copy this credential now. It is not stored in plaintext:\\n'+result.credential}catch(error){output.textContent=error.message}});document.querySelector('#revoke').addEventListener('submit',async event=>{event.preventDefault();const form=new FormData(event.currentTarget);try{await request('/admin/api/'+encodeURIComponent(form.get('kind'))+'/'+encodeURIComponent(form.get('id'))+'/revoke',{method:'POST',body:'{}'});await refresh()}catch(error){output.textContent=error.message}});async function refresh(){try{const [customers,credentials,audits]=await Promise.all(['/admin/api/customers','/admin/api/credentials','/admin/api/audits'].map(path=>request(path)));output.textContent=JSON.stringify({customers,credentials,audits},null,2)}catch(error){output.textContent=error.message}}document.querySelector('#refresh').addEventListener('click',refresh);refresh()</script></html>`;
 }
 
 const app = {

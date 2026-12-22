@@ -232,8 +232,8 @@ not publish them, keep your copy private or deploy by hand.
    secret is absent or is not a PEM certificate.
 2. Open `https://signing.example.com/admin` as the admin identity. Then try another identity and
    confirm that it is refused.
-3. On the admin page, record a verified customer and issue a credential. The credential is shown
-   once. The registry keeps only its digest.
+3. On the admin page, verify a customer, then choose **Issue credential** on its row. The credential
+   stays in its own panel until you dismiss it or leave the page. The registry keeps only its digest.
 4. Sign a throwaway request. Put the credential in a header file so that it does not reach the
    command line:
 
