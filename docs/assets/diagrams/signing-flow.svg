@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="500" height="528" viewBox="0 0 500 528" role="img" aria-labelledby="title description">
+<!-- Generated from source/ by brewmdm-docs scripts/render_diagram.py; do not edit.
+     Embedded font: subset of Space Grotesk, (c) 2020 The Space Grotesk Project
+     Authors, SIL Open Font License 1.1, https://openfontlicense.org -->
+<title id="title">BrewMDM signing service architecture</title>
+<desc id="description">A BrewMDM customer, who keeps the push private key, sends a DER certificate signing request with a bearer credential to POST /sign on your signing hostname, a Cloudflare Worker. The Worker signs and checks its own signature with the vendor key and certificate held in Workers secrets. It verifies the customer and writes an audit row in Cloudflare D1, then returns a signed plist as one line of base64. The customer uploads that plist to the Apple Push Certificates Portal. An operator signed in through Cloudflare Access uses GET and POST requests under /admin. The Worker writes backup snapshots to Cloudflare R2 every day and when the operator asks.</desc>
+<style>@font-face{font-family:"Space Grotesk";font-weight:400 600;src:url(data:font/woff2;base64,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) format("woff2")}
+svg{--ground:#f2f7f7;--rule:#d0e2e2;--card:#fff;--ink:#102e2e;--soft:#405d5d;--line:#667f79;
+--main:#00645c;--teal:#003f40;--on:#fff;--onsoft:#d6efeb;--mint:#d3f3ec;--amber:#fff0d6;--amberline:#b4792b}
+@media (prefers-color-scheme:dark){svg{--ground:#07191c;--rule:#25484b;--card:#1b3439;--ink:#f6fcf3;
+--soft:#b4cdc8;--line:#7b9993;--main:#65e6cb;--teal:#8cebd2;--on:#003532;--onsoft:#003532;
+--mint:#143d3d;--amber:#462f16;--amberline:#ffbf47}}
+text{font-family:"Space Grotesk",system-ui,sans-serif;fill:var(--ink);text-anchor:middle}
+.t{font-size:15px;font-weight:600}.s{font-size:13px;font-weight:600}.d{font-size:13px;fill:var(--soft)}.l{font-size:13px}
+.f{font-size:13px;font-weight:600;text-anchor:start;fill:var(--soft)}
+.ground{fill:var(--ground);stroke:var(--rule)}
+.frame{fill:none;stroke:var(--line);stroke-width:1.5}
+.box{fill:var(--card);stroke:var(--line);stroke-width:1.25}
+.accent .box{fill:var(--mint);stroke:var(--main)}.core .box{fill:var(--teal);stroke:var(--teal)}
+.core .t,.core .s{fill:var(--on)}.core .d{fill:var(--onsoft)}
+.trust .box{fill:var(--amber);stroke:var(--amberline)}
+.store .box{stroke:var(--main);stroke-width:2.5}
+.start{fill:var(--ink)}.life{stroke:var(--line);stroke-dasharray:3 5}
+.e{fill:none;stroke:var(--line);stroke-width:1.75}.e.main{stroke:var(--main);stroke-width:2.5}
+.e.trust{stroke:var(--amberline)}.e.dashed{stroke-dasharray:6 5}
+.h{fill:none;stroke:var(--ground);stroke-width:7}
+.m{fill:var(--line)}.m.main{fill:var(--main)}.m.trust{fill:var(--amberline)}
+.mask{fill:var(--ground)}
+</style>
+<defs>
+<marker id="plain" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m plain" d="M0 0 10 5 0 10z"/></marker>
+<marker id="main" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m main" d="M0 0 10 5 0 10z"/></marker>
+<marker id="trust" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m trust" d="M0 0 10 5 0 10z"/></marker>
+<marker id="dashed" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="m dashed" d="M0 0 10 5 0 10z"/></marker>
+</defs>
+<rect class="ground" x=".5" y=".5" width="499" height="527" rx="16"/>
+<path class="h" d="M64.058 82L63.9848 290"/>
+<path class="e main" d="M64.058 82L63.9848 290" marker-end="url(#main)"/>
+<path class="h" d="M179.011 290L179.006 82"/>
+<path class="e main" d="M179.011 290L179.006 82" marker-end="url(#main)"/>
+<path class="h" d="M220 51L340 51"/>
+<path class="e plain" d="M220 51L340 51" marker-end="url(#plain)"/>
+<path class="h" d="M393 210L393.016 290"/>
+<path class="e plain" d="M393 210L393.016 290" marker-end="url(#plain)"/>
+<path class="h" d="M88 434L88.0096 350"/>
+<path class="e trust" d="M88 434L88.0096 350" marker-end="url(#trust)"/>
+<path class="h" d="M250 350L250 434"/>
+<path class="e plain" d="M250 350L250 434" marker-end="url(#plain)"/>
+<path class="h" d="M411.99 350L412 434"/>
+<path class="e plain" d="M411.99 350L412 434" marker-end="url(#plain)"/>
+<g class="accent">
+<rect class="box" x="14" y="20" width="206" height="62" rx="12"/>
+<text class="t" x="117" y="48">BrewMDM customer</text>
+<text class="d" x="117" y="64">keeps the push private key</text>
+</g>
+<g class="plain">
+<rect class="box" x="340" y="20" width="146" height="62" rx="12"/>
+<text class="t" x="413" y="38">Apple Push</text>
+<text class="t" x="413" y="56">Certificates</text>
+<text class="t" x="413" y="74">Portal</text>
+</g>
+<g class="plain">
+<rect class="box" x="300" y="138" width="186" height="72" rx="12"/>
+<text class="t" x="393" y="163">Operator</text>
+<text class="d" x="393" y="179">signed in through</text>
+<text class="d" x="393" y="195">Cloudflare Access</text>
+</g>
+<g class="core">
+<rect class="box" x="14" y="290" width="472" height="60" rx="12"/>
+<text class="t" x="250" y="317">Your signing hostname</text>
+<text class="d" x="250" y="333">Cloudflare Worker</text>
+</g>
+<g class="trust">
+<rect class="box" x="14" y="434" width="148" height="74" rx="12"/>
+<text class="t" x="88" y="460">Workers secrets</text>
+<text class="d" x="88" y="476">vendor key and</text>
+<text class="d" x="88" y="492">certificate</text>
+</g>
+<g class="store">
+<rect class="box" x="176" y="434" width="148" height="74" rx="12"/>
+<text class="t" x="250" y="460">Cloudflare D1</text>
+<text class="d" x="250" y="476">registry and audit</text>
+<text class="d" x="250" y="492">log</text>
+</g>
+<g class="store">
+<rect class="box" x="338" y="434" width="148" height="74" rx="12"/>
+<text class="t" x="412" y="468">Cloudflare R2</text>
+<text class="d" x="412" y="484">backup snapshots</text>
+</g>
+<rect class="mask" x="13.1" y="160" width="105.9" height="52" rx="4"/>
+<text class="l" x="66" y="174">POST /sign with</text>
+<text class="l" x="66" y="190">CSR and bearer</text>
+<text class="l" x="66" y="206">credential</text>
+<rect class="mask" x="135.8" y="160" width="86.3" height="52" rx="4"/>
+<text class="l" x="179" y="174">Signed plist,</text>
+<text class="l" x="179" y="190">one line of</text>
+<text class="l" x="179" y="206">base64</text>
+<rect class="mask" x="239.2" y="33" width="81.6" height="36" rx="4"/>
+<text class="l" x="280" y="47">Upload</text>
+<text class="l" x="280" y="63">signed plist</text>
+<rect class="mask" x="328.0" y="240" width="129.9" height="20" rx="4"/>
+<text class="l" x="393" y="254">GET or POST /admin</text>
+<rect class="mask" x="51.0" y="374" width="73.9" height="36" rx="4"/>
+<text class="l" x="88" y="388">Sign and</text>
+<text class="l" x="88" y="404">self-verify</text>
+<rect class="mask" x="193.6" y="374" width="112.9" height="36" rx="4"/>
+<text class="l" x="250" y="388">Verify customer,</text>
+<text class="l" x="250" y="404">write audit row</text>
+<rect class="mask" x="371.8" y="366" width="80.4" height="52" rx="4"/>
+<text class="l" x="412" y="380">Daily and</text>
+<text class="l" x="412" y="396">on-demand</text>
+<text class="l" x="412" y="412">backup</text>
+</svg>

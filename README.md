@@ -12,24 +12,7 @@ This repository ships no certificate, no key and no deployment configuration. To
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    customer["BrewMDM customer (keeps push private key)"]
-    operator["Operator (Cloudflare Access JWT)"]
-    worker["Your signing hostname (Cloudflare Worker)"]
-    secrets["Workers secrets (vendor key and leaf cert)"]
-    d1["Cloudflare D1 (registry and audit log)"]
-    r2["Cloudflare R2 (daily backup snapshots)"]
-    apple["Apple Push Certificates Portal"]
-
-    customer -->|"POST /sign (DER CSR + bearer credential)"| worker
-    worker -->|"One-line base64 XML plist"| customer
-    customer -->|"Upload signed plist"| apple
-    operator -->|"GET or POST /admin"| worker
-    secrets -->|"Sign and self-verify"| worker
-    worker -->|"Verify customer and insert audit row"| d1
-    worker -->|"Daily cron snapshot"| r2
-```
+![BrewMDM signing service architecture. A BrewMDM customer, who keeps the push private key, sends a DER certificate signing request with a bearer credential to POST /sign on your signing hostname, a Cloudflare Worker. The Worker signs and checks its own signature with the vendor key and certificate held in Workers secrets. It verifies the customer and writes an audit row in Cloudflare D1, then returns a signed plist as one line of base64. The customer uploads that plist to the Apple Push Certificates Portal. An operator signed in through Cloudflare Access uses GET and POST requests under /admin. The Worker writes backup snapshots to Cloudflare R2 every day and when the operator asks.](docs/assets/diagrams/signing-flow.svg)
 
 | Surface | Auth | Purpose |
 | --- | --- | --- |

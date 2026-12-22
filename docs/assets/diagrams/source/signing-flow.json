@@ -1,0 +1,109 @@
+{
+  "title": "BrewMDM signing service architecture",
+  "description": "A BrewMDM customer, who keeps the push private key, sends a DER certificate signing request with a bearer credential to POST /sign on your signing hostname, a Cloudflare Worker. The Worker signs and checks its own signature with the vendor key and certificate held in Workers secrets. It verifies the customer and writes an audit row in Cloudflare D1, then returns a signed plist as one line of base64. The customer uploads that plist to the Apple Push Certificates Portal. An operator signed in through Cloudflare Access uses GET and POST requests under /admin. The Worker writes backup snapshots to Cloudflare R2 every day and when the operator asks.",
+  "size": [500, 528],
+  "boxes": [
+    {
+      "id": "cust",
+      "kind": "accent",
+      "label": "BrewMDM customer",
+      "detail": "keeps the push private key",
+      "box": [14, 20, 206, 62]
+    },
+    {
+      "id": "apple",
+      "kind": "plain",
+      "label": "Apple Push Certificates Portal",
+      "box": [340, 20, 146, 62]
+    },
+    {
+      "id": "op",
+      "kind": "plain",
+      "label": "Operator",
+      "detail": "signed in through Cloudflare Access",
+      "box": [300, 138, 186, 72]
+    },
+    {
+      "id": "worker",
+      "kind": "core",
+      "label": "Your signing hostname",
+      "detail": "Cloudflare Worker",
+      "box": [14, 290, 472, 60]
+    },
+    {
+      "id": "sec",
+      "kind": "trust",
+      "label": "Workers secrets",
+      "detail": "vendor key and certificate",
+      "box": [14, 434, 148, 74]
+    },
+    {
+      "id": "d1",
+      "kind": "store",
+      "label": "Cloudflare D1",
+      "detail": "registry and audit log",
+      "box": [176, 434, 148, 74]
+    },
+    {
+      "id": "r2",
+      "kind": "store",
+      "label": "Cloudflare R2",
+      "detail": "backup snapshots",
+      "box": [338, 434, 148, 74]
+    }
+  ],
+  "arrows": [
+    {
+      "from": "cust.bottom@0.243",
+      "to": "worker.top@0.1059",
+      "label": "POST /sign with CSR and bearer credential",
+      "at": [66, 186],
+      "width": 104,
+      "kind": "main"
+    },
+    {
+      "from": "worker.top@0.3496",
+      "to": "cust.bottom@0.8010",
+      "label": "Signed plist, one line of base64",
+      "at": [179, 186],
+      "width": 96,
+      "kind": "main"
+    },
+    {
+      "from": "cust.right",
+      "to": "apple.left",
+      "label": "Upload signed plist",
+      "at": [280, 51],
+      "width": 80
+    },
+    {
+      "from": "op.bottom",
+      "to": "worker.top@0.8030",
+      "label": "GET or POST /admin",
+      "at": [393, 250],
+      "width": 160
+    },
+    {
+      "from": "sec.top",
+      "to": "worker.bottom@0.1568",
+      "label": "Sign and self-verify",
+      "at": [88, 392],
+      "kind": "trust",
+      "width": 90
+    },
+    {
+      "from": "worker.bottom@0.5",
+      "to": "d1.top",
+      "label": "Verify customer, write audit row",
+      "at": [250, 392],
+      "width": 120
+    },
+    {
+      "from": "worker.bottom@0.8432",
+      "to": "r2.top",
+      "label": "Daily and on-demand backup",
+      "at": [412, 392],
+      "width": 110
+    }
+  ]
+}
