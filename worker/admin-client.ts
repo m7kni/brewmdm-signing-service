@@ -125,10 +125,13 @@ export function adminClient(guard: typeof submitOnce): void {
   const refresh = async (): Promise<void> => {
     newestRefresh += 1;
     const current = newestRefresh;
-    const parsed = new page.DOMParser().parseFromString(await request(view), "text/html");
+    const asked = view;
+    const parsed = new page.DOMParser().parseFromString(await request(asked), "text/html");
     const records = parsed.querySelector("#registry");
     if (!records) throw new Error("The records could not be read. Try again.");
     if (current !== newestRefresh) return;
+    // Clear filters can change the view while the form is busy, which skips its own request.
+    if (asked !== view) return refresh();
     registry.replaceChildren(...records.childNodes);
     page.history.replaceState(null, "", view);
   };
