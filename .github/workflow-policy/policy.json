@@ -1,7 +1,7 @@
 {
   "audited_workflows": {
-    "ac-evidence.yml": ["82b4a9f12ec2f2c58d470017861dd7dd0522c7ef"],
-    "pr-metadata.yml": ["2f92715ca43a2476eede0abc39b891b50b40d89e"]
+    "ac-evidence.yml": ["82b4a9f12ec2f2c58d470017861dd7dd0522c7ef", "14dba52b2ba38ed9e4f02999ec4815e6e8a7336d"],
+    "pr-metadata.yml": ["2f92715ca43a2476eede0abc39b891b50b40d89e", "37bfd8972887d18d11ce4beffaa22031babb5468"]
   },
   "runners": {}
 }
