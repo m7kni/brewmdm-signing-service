@@ -54,6 +54,7 @@ interface PageNode {
 
 interface PageElement extends GuardedForm, PageNode {
   textContent: string | null;
+  value: string;
   dataset: Record<string, string | undefined>;
   childNodes: Iterable<PageElement>;
   content: { cloneNode(deep: boolean): PageNode };
@@ -70,6 +71,8 @@ interface PageElement extends GuardedForm, PageNode {
 
 interface BrowserPage {
   document: PageNode;
+  location: { pathname: string; search: string };
+  history: { replaceState(data: unknown, unused: string, url: string): void };
   navigator: { clipboard: { writeText(value: string): Promise<void> } };
   DOMParser: new () => { parseFromString(text: string, type: string): PageNode };
   FormData: new (form: PageElement) => Iterable<[string, string]>;
@@ -89,6 +92,7 @@ export function adminClient(guard: typeof submitOnce): void {
     return element;
   };
   const registry = find("#registry");
+  const filterForm = find("#filter");
   const refreshForm = find("#refresh");
   const customerForm = find("#customer");
   const issueDialog = find("#issue-dialog");
@@ -116,15 +120,21 @@ export function adminClient(guard: typeof submitOnce): void {
 
   // Only the newest refresh may write, so a slow earlier answer cannot restore old records.
   let newestRefresh = 0;
-  // The pages of the tables on show. Every refresh asks for the same ones.
-  let view = "/admin";
+  // The filters and pages on show. Every refresh asks for the same ones, and the address names them.
+  let view = `${page.location.pathname}${page.location.search}`;
   const refresh = async (): Promise<void> => {
     newestRefresh += 1;
     const current = newestRefresh;
     const parsed = new page.DOMParser().parseFromString(await request(view), "text/html");
     const records = parsed.querySelector("#registry");
     if (!records) throw new Error("The records could not be read. Try again.");
-    if (current === newestRefresh) registry.replaceChildren(...records.childNodes);
+    if (current !== newestRefresh) return;
+    registry.replaceChildren(...records.childNodes);
+    page.history.replaceState(null, "", view);
+  };
+  const clearFilters = (): void => {
+    for (const field of ["#q", "#customer_status", "#credential_status"]) find(field).value = "";
+    view = "/admin";
   };
   // The change itself worked, so a failed refresh is reported beside the records, not on the form.
   const refreshAfterChange = async (): Promise<void> => {
@@ -176,14 +186,30 @@ export function adminClient(guard: typeof submitOnce): void {
     void guard(refreshForm, refresh);
   });
 
+  filterForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void guard(filterForm, async () => {
+      const chosen = [...new page.FormData(filterForm)].filter(([, value]) => value !== "");
+      const query = new URLSearchParams(Object.fromEntries(chosen)).toString();
+      view = query ? `/admin?${query}` : "/admin";
+      await refresh();
+    });
+  });
+  // A link, so that it works without scripts; followed here it would drop a shown credential.
+  find('[data-action="clear"]', filterForm).addEventListener("click", (event) => {
+    event.preventDefault();
+    clearFilters();
+    void guard(filterForm, refresh);
+  });
+
   customerForm.addEventListener("submit", (event) => {
     event.preventDefault();
     void guard(customerForm, async () => {
       notice.textContent = "";
       await request("/admin/api/customers", Object.fromEntries(new page.FormData(customerForm)));
       customerForm.reset();
-      // A new customer is on the newest page.
-      view = "/admin";
+      // A new customer is on the newest page, and a filter could hide it.
+      clearFilters();
       notice.textContent = "Customer saved.";
       void refreshAfterChange();
     });
@@ -193,10 +219,11 @@ export function adminClient(guard: typeof submitOnce): void {
     const button = event.target.closest("button[data-action]");
     if (button?.dataset.action === "page") {
       const path = button.dataset.path ?? "/admin";
+      const heading = `#${button.dataset.table}-title`;
       void guard(refreshForm, async () => {
         view = path;
         await refresh();
-        find("#registry-heading").focus();
+        find(heading).focus();
       });
     }
     if (button?.dataset.action === "issue") openDialog(issueDialog, issueForm, button);
