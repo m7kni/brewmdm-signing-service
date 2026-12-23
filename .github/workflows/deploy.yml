@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Install just
-        uses: rknightion/.github/.github/actions/setup-just@463f1ee55cb1cdbcdf7886999a6187634ded6312 # v1.53.0
+        uses: rknightion/.github/.github/actions/setup-just@282c2e532e9f25650b5e4e9d45ccd67b64c02fab # v1.64.2
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -93,7 +93,7 @@ jobs:
       # Placed after the checks above, so an outage of the store does not hide a broken commit
       # and a broken commit never asks for the credential.
       - name: Read the deploy credential from OpenBao
-        uses: rknightion/.github/.github/actions/bao-secret@571c0bfab1c6e088a482cfcaa6d4a36737136b8e # v1.54.1
+        uses: rknightion/.github/.github/actions/bao-secret@282c2e532e9f25650b5e4e9d45ccd67b64c02fab # v1.64.2
         with:
           role: ${{ secrets.SIGNING_DEPLOY_BAO_ROLE }}
           path: ${{ secrets.SIGNING_DEPLOY_BAO_PATH }}
