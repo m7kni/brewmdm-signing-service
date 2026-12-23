@@ -305,7 +305,7 @@ section,main>form{margin-block:2rem}
 label{display:block;margin-top:.75rem}
 input,select,textarea{display:block;font:inherit;margin-top:.25rem;padding:.5rem;width:100%;max-width:30rem}
 button{font:inherit;margin-top:.75rem;padding:.5rem 1rem}
-button[aria-disabled=true]{cursor:progress;opacity:.6}
+button[aria-disabled=true],body:has(#filter[aria-busy=true]) button[data-action=page]{cursor:progress;opacity:.6}
 .scroll{overflow-x:auto}
 .scroll button{margin:.125rem 0;padding:.25rem .5rem;white-space:nowrap}
 table{border-collapse:collapse;overflow-wrap:normal}

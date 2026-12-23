@@ -135,6 +135,11 @@ export function adminClient(guard: typeof submitOnce): void {
     registry.replaceChildren(...records.childNodes);
     page.history.replaceState(null, "", view);
   };
+  // Saving a customer clears the filters outside the filter form, until its refresh ends.
+  let clearing = false;
+  // The pager buttons on show carry the old filters, so they wait while new ones are applied.
+  const applyingFilters = (): boolean =>
+    clearing || filterForm.getAttribute("aria-busy") === "true";
   const clearFilters = (): void => {
     for (const field of ["#q", "#customer_status", "#credential_status"]) find(field).value = "";
     view = "/admin";
@@ -214,13 +219,16 @@ export function adminClient(guard: typeof submitOnce): void {
       // A new customer is on the newest page, and a filter could hide it.
       clearFilters();
       notice.textContent = "Customer saved.";
-      void refreshAfterChange();
+      clearing = true;
+      void refreshAfterChange().finally(() => {
+        clearing = false;
+      });
     });
   });
 
   registry.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-action]");
-    if (button?.dataset.action === "page") {
+    if (button?.dataset.action === "page" && !applyingFilters()) {
       const path = button.dataset.path ?? "/admin";
       const heading = `#${button.dataset.table}-title`;
       void guard(refreshForm, async () => {
