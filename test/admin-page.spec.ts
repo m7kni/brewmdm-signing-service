@@ -96,6 +96,15 @@ it("puts Issue and Revoke on the rows and shows a credential's uses beside its l
   ]);
 });
 
+it("starts the row's Issue button name with the words it shows", async () => {
+  await createCustomer("Spoken Name Ltd");
+  const names = (await elements(await page(), 'button[data-action="issue"]')).map(
+    (button) => button["aria-label"],
+  );
+  expect(names).toContain("Issue credential for Spoken Name Ltd");
+  for (const name of names) expect(name).toMatch(/^Issue credential /);
+});
+
 it("offers no action on a revoked customer and marks its credentials", async () => {
   const customer = await createCustomer("Revoked Ltd");
   const { id } = await issueCredential(customer, {});
