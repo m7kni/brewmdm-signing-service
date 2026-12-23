@@ -38,7 +38,7 @@ lint: lint-workflows
 [group('check')]
 [no-exit-message]
 lint-workflows:
-    actionlint .github/workflows/ci.yml .github/workflows/deploy.yml .github/workflows/pr-metadata.yml .github/workflows/workflow-policy.yml
+    actionlint .github/workflows/ci.yml .github/workflows/deploy.yml .github/workflows/pr-metadata.yml .github/workflows/release-please.yml .github/workflows/workflow-policy.yml
 
 # typecheck the Worker source and its tests
 [group('check')]

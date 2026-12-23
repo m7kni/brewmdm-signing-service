@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "52336100f77d3b230a6eb33473e30819f711c9a3",
+  "pull-request-footer": "Task: none, release-please release pull request",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "package-name": "brewmdm-signing-service",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true
+    }
+  }
+}
