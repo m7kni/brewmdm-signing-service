@@ -1,0 +1,57 @@
+name: release-please
+
+# Keeps one release pull request open from the Conventional Commits on main. It moves the version in
+# package.json and package-lock.json together with CHANGELOG.md. Merging it tags the version and
+# creates the GitHub release. It deploys nothing itself; the deploy workflow runs on that push to
+# main as on any other.
+
+on:
+  push:
+    branches: [main]
+    # A release commit always changes CHANGELOG.md, so a push that touches only CI or Renovate
+    # config cannot be one.
+    paths-ignore:
+      - ".github/**"
+      - "renovate.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, and a running one is never cancelled: two runs would write the same release
+# branch, and a cancelled one could leave a merged release without its tag.
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.repository == 'm7kni/brewmdm-signing-service' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # exchanged for an OpenBao token
+    steps:
+      # A short-lived GitHub App token for this repository alone, with write access to contents and
+      # pull requests. The workflow's own token would open a pull request whose checks never start.
+      # The role admits only this repository on main, so renaming this file or changing the runner
+      # type needs a role change. A hosted runner joins the tailnet as a short-lived node to reach
+      # the credential store; both values below are identifiers, not credentials. They are secrets
+      # because the log of a public repository is public. A failure here is usually the credential
+      # store, not the commit.
+      - name: Mint a release token for this repository
+        id: broker
+        uses: rknightion/.github/.github/actions/broker-token@282c2e532e9f25650b5e4e9d45ccd67b64c02fab # v1.64.2
+        with:
+          permission-set: release-please-brewmdm-signing-service
+          tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
+          tailscale-audience: ${{ secrets.TS_WIF_AUDIENCE }}
+          join-tailnet: "true"
+
+      - name: Open or update the release pull request
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.broker.outputs.token }}
+          config-file: .release-please-config.json
+          manifest-file: .release-please-manifest.json
