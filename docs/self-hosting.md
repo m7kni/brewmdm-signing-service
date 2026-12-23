@@ -321,8 +321,9 @@ for `/sign` on your hostname. If your control planes call from known addresses, 
 - **Failures.** A `503` from `/sign` logs `signing failed` with a `stage`. The
   [telemetry reference](telemetry.md) lists the stages. `vendor_identity` also covers a pin that is
   empty or malformed. `secrets_missing` means the certificate or key secret is not set.
-- **Backups.** A daily job writes `backups/YYYY-MM-DD.json` to the bucket. `POST /admin/api/backup`
-  does the same on demand, and `just db-export <path>` writes a SQL export to a local file.
+- **Backups.** A daily job writes `backups/YYYY-MM-DD.json` to the bucket. **Back up now** on the
+  admin page does the same on demand, replacing that day's file, and `just db-export <path>` writes a
+  SQL export to a local file.
 - **Audit.** `GET /admin/api/export` returns every record, with every signing. Audit rows cannot be
   changed or deleted.
 - **Listings.** `GET /admin/api/customers`, `/admin/api/credentials` and `/admin/api/audits` return

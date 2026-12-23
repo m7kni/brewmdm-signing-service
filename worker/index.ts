@@ -265,7 +265,7 @@ function pemToDer(pem: string, label: string): Uint8Array {
   return decodeBase64(match[1].replace(/\s/g, ""));
 }
 
-type CertificateHealth = "healthy" | "warning" | "expired" | "missing" | "invalid";
+export type CertificateHealth = "healthy" | "warning" | "expired" | "missing" | "invalid";
 
 function certificateHealth(pem: string | undefined): CertificateHealth {
   const value = pem?.trim();
@@ -927,7 +927,11 @@ export async function admin(
     if (typeof view === "string") return response(view, 400);
     const now = new Date().toISOString();
     const registry = await readRegistry(env.REGISTRY, view, now);
-    const page = adminPage(registry, searchParams, view, now);
+    // Whether a bucket is bound, never what is in it: the page must load when R2 does not answer.
+    const page = adminPage(registry, searchParams, view, now, {
+      certificate: certificateHealth(env.MDM_VENDOR_CERT_PEM),
+      backups: Boolean(env.BACKUPS),
+    });
     return response(page, 200, "text/html; charset=utf-8");
   }
   const listing = /^\/admin\/api\/(customers|credentials|audits)$/.exec(pathname);

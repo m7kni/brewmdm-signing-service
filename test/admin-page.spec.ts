@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { submitOnce } from "../worker/admin-client";
-import { callAdmin, signInAdmin } from "./admin-session";
+import { callAdmin, serviceEmail, signInAdmin } from "./admin-session";
 
 beforeAll(signInAdmin);
 
@@ -96,6 +96,15 @@ it("puts Issue and Revoke on the rows and shows a credential's uses beside its l
   ]);
 });
 
+it("starts the row's Issue button name with the words it shows", async () => {
+  await createCustomer("Spoken Name Ltd");
+  const names = (await elements(await page(), 'button[data-action="issue"]')).map(
+    (button) => button["aria-label"],
+  );
+  expect(names).toContain("Issue credential for Spoken Name Ltd");
+  for (const name of names) expect(name).toMatch(/^Issue credential /);
+});
+
 it("offers no action on a revoked customer and marks its credentials", async () => {
   const customer = await createCustomer("Revoked Ltd");
   const { id } = await issueCredential(customer, {});
@@ -145,6 +154,30 @@ it("labels every field, gives every form its own alert and keeps wide tables in 
 
   expect(await elements(html, "table")).toHaveLength(3);
   expect(await elements(html, "div.scroll > table")).toHaveLength(3);
+});
+
+it("shows the certificate category and offers a backup only when a bucket is bound", async () => {
+  const unbound = await page();
+  expect(unbound).toContain("Vendor certificate: missing.");
+  expect(unbound).toContain("Backups are not configured.");
+  expect(await elements(unbound, "form#backup")).toEqual([]);
+
+  // Any use of the bucket throws: loading the page must not read it.
+  const bucket = new Proxy({} as R2Bucket, {
+    get: () => {
+      throw new Error("the page read the bucket");
+    },
+  });
+  const reply = await callAdmin("/admin", undefined, {
+    REGISTRY: env.REGISTRY,
+    ADMIN_SERVICE_EMAIL: serviceEmail,
+    BACKUPS: bucket,
+  });
+  expect(reply.status).toBe(200);
+  const bound = await reply.text();
+  expect(await elements(bound, 'form#backup button[type="submit"][data-busy]')).toHaveLength(1);
+  expect(await elements(bound, 'form#backup [role="alert"]')).toHaveLength(1);
+  expect(await elements(bound, 'form#backup [role="status"]')).toHaveLength(1);
 });
 
 it("keeps new credentials outside the records that a refresh replaces", async () => {

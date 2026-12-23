@@ -259,6 +259,18 @@ export function adminClient(guard: typeof submitOnce): void {
     });
   });
 
+  // The page has no backup form when no bucket is bound.
+  const backupForm = page.document.querySelector("#backup");
+  backupForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void guard(backupForm, async () => {
+      const status = find('[role="status"]', backupForm);
+      status.textContent = "";
+      const { key } = JSON.parse(await request("/admin/api/backup", {})) as { key: string };
+      status.textContent = `Backup written to ${key}. It replaces an earlier one from the same day.`;
+    });
+  });
+
   revokeForm.addEventListener("submit", (event) => {
     event.preventDefault();
     void guard(revokeForm, async () => {

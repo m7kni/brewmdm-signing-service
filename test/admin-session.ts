@@ -4,7 +4,7 @@ import { admin, type SigningEnv } from "../worker/index";
 
 const origin = "https://signing.example.test";
 const access = { issuer: "https://access.example.test", audience: "signing-admin-test" };
-const serviceEmail = "signing-admin@example.test";
+export const serviceEmail = "signing-admin@example.test";
 const bindings: SigningEnv = { REGISTRY: env.REGISTRY, ADMIN_SERVICE_EMAIL: serviceEmail };
 const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
 const encoder = new TextEncoder();
