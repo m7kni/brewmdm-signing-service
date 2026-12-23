@@ -212,7 +212,7 @@ function customerRow(customer: CustomerRow): string {
   const path = `/admin/api/customers/${customer.id}`;
   const actions = customer.revoked_at
     ? ""
-    : `<button type="button" data-action="issue" data-path="${escapeXml(`${path}/credentials`)}" data-name="${escapeXml(name)}" aria-label="${escapeXml(`Issue a credential for ${name}`)}">Issue credential</button> ${revokeButton(`${path}/revoke`, `customer ${name}`, "Every credential of this customer stops signing. This cannot be undone.")}`;
+    : `<button type="button" data-action="issue" data-path="${escapeXml(`${path}/credentials`)}" data-name="${escapeXml(name)}" aria-label="${escapeXml(`Issue credential for ${name}`)}">Issue credential</button> ${revokeButton(`${path}/revoke`, `customer ${name}`, "Every credential of this customer stops signing. This cannot be undone.")}`;
   return `<tr><th scope="row">${escapeXml(name)}</th><td>${escapeXml(customer.contact_name)}<br>${escapeXml(customer.contact_email)}</td><td>${escapeXml(CATEGORY_LABELS[customer.eligibility_category] ?? customer.eligibility_category)}</td><td>${escapeXml(customer.verification_notes)}</td><td>${escapeXml(customer.verified_by)}<br>${time(customer.verified_at)}</td><td>${customer.revoked_at ? `${badge("revoked")} ${time(customer.revoked_at)}` : badge("active")}</td><td>${actions}</td></tr>`;
 }
 
