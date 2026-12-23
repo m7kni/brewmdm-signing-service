@@ -1,5 +1,6 @@
 import { adminClient, submitOnce } from "./admin-client";
 import { escapeXml } from "./escape";
+import type { CertificateHealth } from "./index";
 import {
   type Condition,
   type Cursors,
@@ -345,13 +346,30 @@ function clientScript(): string {
 }
 
 /** The admin page. Stored values reach it only through `escapeXml`. */
+const CERTIFICATE_STATES: Record<CertificateHealth, string> = {
+  healthy: "healthy, with more than 30 days left",
+  warning: "warning, it expires within 30 days",
+  expired: "expired",
+  missing: "missing",
+  invalid: "invalid",
+};
+
+function serviceSection(service: { certificate: CertificateHealth; backups: boolean }): string {
+  const backup = service.backups
+    ? '<form id="backup"><p>Backups are configured.</p><button type="submit" data-busy="Backing up...">Back up now</button><p role="alert"></p><p role="status"></p></form>'
+    : "<p>Backups are not configured.</p>";
+  return `<section aria-labelledby="service-title"><h2 id="service-title">Service</h2><p>Vendor certificate: ${CERTIFICATE_STATES[service.certificate]}. This checks its dates only, not whether signing works.</p>${backup}</section>`;
+}
+
 export function adminPage(
   registry: Registry,
   query: URLSearchParams,
   view: View,
   now: string,
+  service: { certificate: CertificateHealth; backups: boolean },
 ): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BrewMDM vendor signing</title><style>${STYLE}</style></head><body><main><h1>Vendor signing registry</h1>
+${serviceSection(service)}
 <section id="new-credentials-section" aria-labelledby="new-credentials-title"><h2 id="new-credentials-title">New credentials</h2><p>A new credential is shown here once, until you dismiss it. Store it before you dismiss it or leave this page.</p><div id="new-credentials"></div></section>
 <template id="credential-card"><article><h3 tabindex="-1"></h3><code></code><button type="button" data-action="copy">Copy credential</button> <button type="button" data-action="dismiss">Dismiss</button><p role="status"></p></article></template>
 <form id="customer"><h2>Verify customer</h2>
