@@ -1,5 +1,5 @@
 # Loop: brewmdm-signing-service
-guarded-paths: .github/workflows/**, justfile, LOOP.md
+guarded-paths: .github/workflows/**, .github/workflow-policy/**, justfile, LOOP.md
 tier: guarded
 gate: just check
 ci-required: ci-success

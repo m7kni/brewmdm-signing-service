@@ -1,5 +1,9 @@
 name: Workflow policy
 
+# The same file in every repository that takes vended/workflow-policy/ from rknightion/.github. A
+# repository's audited shared workflow versions and runner exceptions go in
+# .github/workflow-policy/policy.json, not here.
+#
 # Require this file from a protected revision as an organisation ruleset workflow.
 # A status check by name alone does not stop a PR replacing its own checker.
 on:
@@ -20,216 +24,34 @@ jobs:
           path: candidate
           fetch-depth: 2
 
-      # Read Git objects as data. Do not run code in the checkout, discover its
-      # lint configuration, follow links or honour its ignore files.
-      - name: Collect workflows and action manifests from the merge commit
+      # The base is the first parent of the merge commit GitHub built for this run. The event's
+      # base.sha is not that commit once the base branch has moved, and pushes and reruns keep the
+      # old value. HEAD must be that merge commit, of this pull request's head, or nothing is judged.
+      - name: Name the base commit
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          cat > "$RUNNER_TEMP/collect-workflow-policy" <<'SH'
-          ruby -rpsych -rfileutils -ropen3 - <<'RUBY'
-          WORKFLOW = %r{\A\.github/workflows/[^/]+\.ya?ml\z}
-          MANIFESTS = %w[action.yml action.yaml].freeze
-          WAIVER = /#\s*(zizmor|actionlint)\s*:/i
-          # The runs-on input is meaningful only for these audited callees. List
-          # the Git blob id of each audited version, so a hub release that leaves
-          # the file alone needs no change here.
-          HUB = 'https://github.com/rknightion/.github.git'
-          HUB_CALL = %r{\Arknightion/\.github/(\.github/workflows/([^/@]+))@(.+)\z}
-          AUDITED_WORKFLOWS = {
-            'ac-evidence.yml' => %w[82b4a9f12ec2f2c58d470017861dd7dd0522c7ef 8368f67296b3a94c9cf8f62831c9e3d1564734b2],
-            'pr-metadata.yml' => %w[2f92715ca43a2476eede0abc39b891b50b40d89e]
-          }.freeze
+          set -euo pipefail
+          read -r merge base head extra < <(git -C candidate rev-list --parents -n 1 HEAD)
+          if [ "$merge" != "$GITHUB_SHA" ] || [ "$head" != "$HEAD_SHA" ] || [ -n "$extra" ]; then
+            echo 'Expected the pull request merge commit' >&2
+            exit 1
+          fi
+          echo "BASE=$base" >> "$GITHUB_ENV"
 
-          def git(*args, missing_ok: false)
-            out, _, status = Open3.capture3('git', '-C', 'candidate', *args)
-            return out if status.success?
-            return nil if missing_ok
+      # The engine and the repository's policy file come from the base commit, so a pull
+      # request cannot change what judges it. Nothing from the checkout is run: the workflows are
+      # read as Git objects, with no lint configuration discovery, links or ignore files.
+      - name: Read the policy engine from the base commit
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/workflow-policy"
+          for file in collect.rb self-test; do
+            git -C candidate cat-file blob "$BASE:.github/workflow-policy/$file" > "$RUNNER_TEMP/workflow-policy/$file"
+          done
 
-            abort "Could not read Git objects (#{args.first})"
-          end
-
-          # Interpret only YAML structure and literal scalars. Do not coerce
-          # `on` to a YAML 1.1 boolean or accept an ambiguous mapping.
-          def value(node)
-            abort 'YAML aliases and explicit tags are not supported by workflow policy' if
-              node.is_a?(Psych::Nodes::Alias) || node.tag
-            case node
-            when Psych::Nodes::Scalar then node.value
-            when Psych::Nodes::Sequence then node.children.map { |child| value(child) }
-            when Psych::Nodes::Mapping
-              keys = {}
-              node.children.each_slice(2).to_h do |key, child|
-                abort 'Expected a scalar YAML key' unless key.is_a?(Psych::Nodes::Scalar)
-                name = value(key)
-                folded = name.downcase
-                abort 'Ambiguous YAML key in workflow or action manifest' if name == '<<' || keys[folded]
-                keys[folded] = true
-                [name, value(child)]
-              end
-            else abort 'Expected YAML data'
-            end
-          end
-
-          def document(data)
-            docs = Psych.parse_stream(data).children
-            abort 'Expected a single YAML mapping' unless docs.size == 1 && docs.first.root.is_a?(Psych::Nodes::Mapping)
-            root = docs.first.root
-            [root, value(root)]
-          end
-
-          def field(node, key)
-            node.children.each_slice(2).find { |name, _| name.value == key }&.last
-          end
-
-          def waiver_scopes(data, syntax, workflow)
-            comments = data.lines(chomp: true).each_with_index.select { |line, _| WAIVER.match?(line) }
-            return [] if comments.empty?
-
-            scopes = {}
-            # Existing exceptions are on a workflow step's single-line uses.
-            # Bind the comment to its workflow triggers and defaults, job,
-            # step position and configuration, not just its text.
-            if jobs = field(syntax, 'jobs')
-              jobs.children.each_slice(2) do |id, job_node|
-                next unless steps = field(job_node, 'steps')
-
-                job = workflow.fetch('jobs').fetch(id.value)
-                steps.children.each_with_index do |step_node, i|
-                  next unless use = field(step_node, 'uses')
-                  next unless use.start_line == use.end_line
-
-                  step = job.fetch('steps').fetch(i)
-                  use_without_pin = step.fetch('uses').sub(/@[0-9a-f]{40}\z/, '@PIN')
-                  scopes[use.start_line] = [workflow.reject { |key| key == 'jobs' }, id.value,
-                                            job.reject { |key| key == 'steps' }, i,
-                                            step.merge('uses' => use_without_pin)]
-                end
-              end
-            end
-            comments.map do |line, i|
-              scope = scopes[i] or abort 'Inline lint exception scope changed'
-              [scope, line.sub(/@[0-9a-f]{40} # v[0-9.]+ /, '@PIN ')]
-            end
-          end
-
-          def check_action_steps(steps, manifests, path)
-            steps.each do |step|
-              ref = step['uses']
-              next unless ref&.strip&.start_with?('./')
-
-              dir = ref.delete_prefix('./')
-              canonical = ref == ref.strip && !dir.include?('\\') &&
-                          dir.split('/', -1).none? { |part| ['', '.', '..'].include?(part) }
-              paths = MANIFESTS.map { |name| dir.empty? ? name : "#{dir}/#{name}" }
-              next if canonical && paths.count { |name| manifests.key?(name) } == 1
-
-              warn "Local action reference #{ref.dump} in #{path.dump}"
-              abort 'Expected exactly one collected local action manifest'
-            end
-          end
-
-          def events(workflow)
-            case trigger = workflow.fetch('on')
-            when Hash then trigger.keys
-            when Array then trigger
-            when String then [trigger]
-            else abort 'Expected literal workflow triggers'
-            end
-          end
-
-          # Fetch history without file contents. A fork's commit can be read
-          # through its parent repository, so only commits on main count.
-          def hub_commits
-            @hub_commits ||= begin
-              _, cloned = Open3.capture2e('git', 'clone', '--quiet', '--bare', '--filter=blob:none',
-                                          '--single-branch', '--branch', 'main', HUB, 'hub.git')
-              abort 'Could not read the shared workflow hub' unless cloned.success?
-              commits, listed = Open3.capture2('git', '-C', 'hub.git', 'rev-list', 'main')
-              abort 'Could not read the shared workflow hub' unless listed.success?
-              commits.split
-            end
-          end
-
-          def audited?(ref)
-            _, file, name, pin = HUB_CALL.match(ref).to_a
-            return false unless blobs = AUDITED_WORKFLOWS[name]
-
-            abort "Shared workflow #{name} must be pinned to a full commit" unless /\A[0-9a-f]{40}\z/.match?(pin)
-            abort "Shared workflow #{name} is pinned to a commit outside the hub's main branch" unless
-              hub_commits.include?(pin)
-            blob, = Open3.capture2('git', '-C', 'hub.git', 'rev-parse', '--verify', '--quiet', "#{pin}:#{file}")
-            return true if blobs.include?(blob.strip)
-
-            abort "Shared workflow #{name} changed at the pinned commit and needs a new audit"
-          end
-
-          def hosted?(path, id, job, workflows)
-
-            if ref = job['uses']
-              if ref.start_with?('./')
-                # Each workflow_call is checked in its own right, including
-                # further reusable calls, with no caller inputs trusted.
-                callee = workflows[ref.delete_prefix('./')]
-                return callee && events(callee.last).include?('workflow_call')
-              end
-              return job.dig('with', 'runs-on') == 'ubuntu-24.04' && audited?(ref)
-            end
-            job['runs-on'] == 'ubuntu-24.04'
-          end
-
-          base = ENV.fetch('BASE')
-          abort 'Expected the pull request merge commit' unless git('rev-parse', 'HEAD^1').strip == base
-          workflows = {}
-          manifests = {}
-          git('ls-tree', '-rz', 'HEAD').split("\0").each do |entry|
-            info, path = entry.split("\t", 2)
-            workflow = WORKFLOW.match?(path)
-            next unless workflow || MANIFESTS.include?(File.basename(path))
-
-            mode, kind, oid = info.split
-            abort 'Workflow and action manifests must be regular files' unless
-              %w[100644 100755].include?(mode) && kind == 'blob'
-            data = git('cat-file', 'blob', oid)
-            syntax, parsed = document(data)
-            (workflow ? workflows : manifests)[path] = [syntax, parsed]
-            if (current = waiver_scopes(data, syntax, parsed)).any?
-              old = git('show', "#{base}:#{path}", missing_ok: true)
-              previous = old ? waiver_scopes(old, *document(old)) : []
-              current.each do |scope|
-                index = previous.index(scope)
-                unless index
-                  warn "Lint waiver in #{path.dump} needs a separate policy change"
-                  abort 'Inline lint exception scope changed'
-                end
-                previous.delete_at(index)
-              end
-            end
-            dest = File.join('audit', path)
-            FileUtils.mkdir_p(File.dirname(dest))
-            File.binwrite(dest, data)
-          end
-
-          manifests.each do |path, (_, action)|
-            check_action_steps(action.dig('runs', 'steps') || [], manifests, path)
-          end
-          workflows.each do |path, (_, workflow)|
-            # Only push, scheduled and manual workflows are exempt. For
-            # example, issue comments and workflow_run can follow a PR too.
-            triggers = events(workflow)
-            needs_hosted = triggers.empty? || !(triggers - %w[push schedule workflow_dispatch]).empty?
-            workflow.fetch('jobs').each do |id, job|
-              check_action_steps(job.fetch('steps', []), manifests, path)
-              next unless needs_hosted && !hosted?(path, id, job, workflows)
-
-              warn "Workflow job #{id.dump} in #{path.dump}"
-              abort 'Expected an approved GitHub-hosted runner'
-            end
-          end
-          File.binwrite('audit/.github/actionlint.yaml', git('show', "#{base}:.github/actionlint.yaml"))
-          RUBY
-          SH
-          bash "$RUNNER_TEMP/collect-workflow-policy"
+      - name: Collect workflows and action manifests from the merge commit
+        run: ruby "$RUNNER_TEMP/workflow-policy/collect.rb"
 
       - name: Run actionlint with the base runner policy
         working-directory: audit
@@ -308,167 +130,4 @@ jobs:
 
       - name: Prove independent pull request workflow policy
         if: ${{ !cancelled() }}
-        run: |
-          python3 -I - <<'PY'
-          import os
-          from pathlib import Path
-          import re
-          import subprocess
-          import tempfile
-
-          collector = Path(os.environ['RUNNER_TEMP']) / 'collect-workflow-policy'
-          workflow = '.github/workflows/example.yml'
-          ci = '.github/workflows/ci.yml'
-          action = 'fixtures/tool/action.yaml'
-          caller = '''on: [push, pull_request]
-          jobs:
-            verify:
-              runs-on: ubuntu-24.04
-              steps:
-                - uses: ./fixtures/tool
-          '''
-          manifest = '''name: Fixture
-          description: Synthetic composite
-          runs:
-            using: composite
-            steps:
-              - shell: bash
-                run: 'true'
-          '''
-          # Keep synthetic comments out of the workflow's own waiver scan.
-          waiver = '# ' + 'zizmor: ignore[cache-poisoning] synthetic fixture'
-          waived_step = f"      - uses: actions/cache@{'1' * 40} # v1.0.0 {waiver}"
-          waived = caller.replace('      - uses: ./fixtures/tool', waived_step)
-          repinned = waived.replace('1' * 40, '2' * 40).replace('v1.0.0', 'v1.0.1')
-          legacy = caller.replace('[push, pull_request]', 'push').replace('ubuntu-24.04', 'fixture-runner')
-          reused = '''on: pull_request
-          jobs:
-            verify:
-              uses: ./.github/workflows/called.yml
-          '''
-          called = legacy.replace('on: push', 'on: workflow_call')
-          unapproved = reused.replace('./.github/workflows/called.yml',
-                                       'example/ci/.github/workflows/check.yml@' + '1' * 40)
-          unapproved += '    with:\n      runs-on: ubuntu-24.04\n'
-
-          # Stand in for the shared workflow hub. Its audited contents are
-          # synthetic, so give a copy of the collector their blob ids.
-          scratch = tempfile.TemporaryDirectory()
-          hub = Path(scratch.name) / 'hub'
-          shared = '.github/workflows/ac-evidence.yml'
-
-          def hub_git(*args):
-              return subprocess.check_output(['git', '-C', hub, '-c', 'user.name=Workflow Fixture',
-                                              '-c', 'user.email=fixture@example.invalid', *args], text=True).strip()
-
-          def hub_commit(name, data):
-              path = hub / name
-              path.parent.mkdir(parents=True, exist_ok=True)
-              path.write_text(data, encoding='utf-8')
-              hub_git('add', '--', name)
-              hub_git('commit', '--quiet', '-m', 'Fixture hub')
-              return hub_git('rev-parse', 'HEAD')
-
-          hub.mkdir()
-          hub_git('init', '--quiet', '--template=', '--initial-branch=main')
-          hub_git('config', 'uploadpack.allowFilter', 'true')
-          audited = hub_commit(shared, called)
-          blob = hub_git('rev-parse', f'{audited}:{shared}')
-          released = hub_commit('CHANGELOG.md', 'Release\n')
-          hub_git('tag', 'v1.0.0')
-          altered = hub_commit(shared, called + '# Changed\n')
-          hub_git('checkout', '--quiet', '-b', 'outside', released)
-          outside = hub_commit('CHANGELOG.md', 'Not on main\n')
-          patched = Path(scratch.name) / 'collector'
-          patched.write_text(re.sub(r"('ac-evidence\.yml' => %w\[)[^\]]*", lambda match: match[1] + blob,
-                                    collector.read_text(encoding='utf-8')), encoding='utf-8')
-          collector = patched
-
-          def pinned(ref):
-              return unapproved.replace('example/ci/.github/workflows/check.yml@' + '1' * 40,
-                                        f'rknightion/.github/{shared}@{ref}')
-
-          unreadable = 'unreadable shared workflow hub'
-          not_commit = 'Shared workflow ac-evidence.yml must be pinned to a full commit'
-          fixtures = [
-              ('resolved local action', {workflow: caller, action: manifest}, {}, None),
-              ('missing local action', {workflow: caller}, {}, 'Expected exactly one collected local action manifest'),
-              ('ambiguous local action', {workflow: caller, action: manifest,
-                                          'fixtures/tool/action.yml': manifest}, {},
-               'Expected exactly one collected local action manifest'),
-              ('nested local action', {workflow: caller, action: manifest.replace(
-                  "- shell: bash\n      run: 'true'", '- uses: ./fixtures/missing')}, {},
-               'Expected exactly one collected local action manifest'),
-              ('push-only runner', {workflow: legacy, action: manifest}, {}, None),
-              ('extra pull request workflow', {workflow: caller.replace('ubuntu-24.04', 'fixture-runner'),
-                                              action: manifest}, {}, 'Expected an approved GitHub-hosted runner'),
-              ('local reusable runner', {workflow: reused, '.github/workflows/called.yml': called,
-                                         action: manifest}, {}, 'Expected an approved GitHub-hosted runner'),
-              ('unapproved remote reusable', {workflow: unapproved}, {}, 'Expected an approved GitHub-hosted runner'),
-              ('shared workflow repin', {workflow: pinned(audited)}, {workflow: pinned(released)}, None),
-              ('shared workflow changed', {workflow: pinned(audited)}, {workflow: pinned(altered)},
-               'Shared workflow ac-evidence.yml changed at the pinned commit and needs a new audit'),
-              ('shared workflow off main', {workflow: pinned(audited)}, {workflow: pinned(outside)},
-               "Shared workflow ac-evidence.yml is pinned to a commit outside the hub's main branch"),
-              ('shared workflow tag', {workflow: pinned(audited)}, {workflow: pinned('v1.0.0')}, not_commit),
-              ('shared workflow branch', {workflow: pinned(audited)}, {workflow: pinned('main')}, not_commit),
-              (unreadable, {workflow: pinned(audited)}, {workflow: pinned(released)},
-               'Could not read the shared workflow hub'),
-              ('shared workflow private runner', {workflow: pinned(audited)},
-               {workflow: pinned(released).replace('ubuntu-24.04', 'fixture-runner')},
-               'Expected an approved GitHub-hosted runner'),
-              ('waiver dependency repin', {workflow: waived}, {workflow: repinned}, None),
-              ('waiver trigger move', {workflow: waived},
-               {workflow: waived.replace('[push, pull_request]', 'pull_request_target')},
-               'Inline lint exception scope changed'),
-              ('waiver job move', {workflow: waived}, {workflow: waived.replace('verify:', 'other:')},
-               'Inline lint exception scope changed'),
-              ('waiver step move', {workflow: waived}, {workflow: waived.replace(waived_step,
-                   "      - run: 'true'\n" + waived_step)}, 'Inline lint exception scope changed'),
-          ]
-
-          failures = []
-          for label, files, changes, expected in fixtures:
-              with tempfile.TemporaryDirectory() as tmp:
-                  root = Path(tmp)
-                  candidate = root / 'candidate'
-                  candidate.mkdir()
-
-                  def git(*args):
-                      return subprocess.check_output(['git', '-C', candidate, *args], text=True).strip()
-
-                  def write_files(paths):
-                      for name, data in paths.items():
-                          path = candidate / name
-                          path.parent.mkdir(parents=True, exist_ok=True)
-                          path.write_text(data, encoding='utf-8')
-                      git('add', '--', '.github', *(['fixtures'] if (candidate / 'fixtures').exists() else []))
-
-                  git('init', '--quiet', '--template=')
-                  git('config', 'user.name', 'Workflow Fixture')
-                  git('config', 'user.email', 'fixture@example.invalid')
-                  write_files({**files, '.github/actionlint.yaml': '{}\n'})
-                  git('commit', '--quiet', '-m', 'Fixture base')
-                  base = git('rev-parse', 'HEAD')
-                  write_files(changes)
-                  tree = git('write-tree')
-                  head = git('commit-tree', tree, '-p', base, '-m', 'Fixture head')
-                  merge = git('commit-tree', tree, '-p', base, '-p', head, '-m', 'Fixture merge')
-                  git('reset', '--quiet', '--soft', merge)
-                  source = root / 'missing' if label == unreadable else hub
-                  env = {**os.environ, 'BASE': base, 'GIT_CONFIG_COUNT': '1',
-                         'GIT_CONFIG_KEY_0': f'url.{source.as_uri()}.insteadOf',
-                         'GIT_CONFIG_VALUE_0': 'https://github.com/rknightion/.github.git'}
-                  result = subprocess.run(['bash', collector], cwd=root, env=env,
-                                          text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-              if expected is None and result.returncode != 0:
-                  failures.append(f'{label}: expected policy acceptance\n{result.stdout}')
-              elif expected and result.returncode == 0:
-                  failures.append(f'{label}: expected policy rejection: {expected}')
-              elif expected and expected not in result.stdout.splitlines():
-                  failures.append(f'{label}: wrong policy rejection; expected {expected}\n{result.stdout}')
-              else:
-                  print(f'{label}: passed')
-          if failures:
-              raise SystemExit('\n'.join(failures))
-          PY
+        run: python3 -I "$RUNNER_TEMP/workflow-policy/self-test"
