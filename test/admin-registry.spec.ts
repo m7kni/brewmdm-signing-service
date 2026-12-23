@@ -239,4 +239,24 @@ describe("the page's script", () => {
     fire("#filter", "submit");
     await shows("/admin?q=Ada+Ltd&credential_status=active");
   });
+
+  it("drops a search that Clear filters overtook", async () => {
+    const { document, fire } = load("");
+    const filter = document.querySelector("#filter");
+    filter.entries = [["q", "Ada Ltd"]];
+    let answer = (_reply: Response): void => {};
+    const search = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      fetched.push(url);
+      return url === "/admin" ? Promise.resolve(new Response("<html></html>")) : search;
+    });
+    fire("#filter", "submit");
+    filter.querySelector('[data-action="clear"]').listeners.get("click")?.({ preventDefault() {} });
+    answer(new Response("<html></html>"));
+    await vi.waitFor(() => expect(fetched).toEqual(["/admin?q=Ada+Ltd", "/admin"]));
+    await vi.waitFor(() => expect(filter.getAttribute("aria-busy")).toBeNull());
+  });
 });
