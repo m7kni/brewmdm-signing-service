@@ -212,8 +212,27 @@ describe("the page's script", () => {
       await vi.waitFor(() => expect(addresses.at(-1)).toBe(url));
       expect(fetched.at(-1)).toBe(url);
     };
-    return { document, focused, fire, shows };
+    return { document, focused, addresses, fire, shows };
   }
+
+  /** Hold every read until the test answers it. A change is answered at once. */
+  function holdReads() {
+    const fetched: string[] = [];
+    const held: ((reply: Response) => void)[] = [];
+    vi.stubGlobal("fetch", (url: string, options: { method?: string }) => {
+      fetched.push(url);
+      if (options.method === "POST") return Promise.resolve(new Response("{}"));
+      return new Promise<Response>((resolve) => void held.push(resolve));
+    });
+    const answer = () => held.shift()?.(new Response("<html></html>"));
+    return { fetched, answer };
+  }
+
+  const oldPager = {
+    closest: () => ({
+      dataset: { action: "page", table: "customers", path: "/admin?q=old&customers=100" },
+    }),
+  };
 
   it("refreshes the page the address names", async () => {
     const { fire, shows } = load("?q=ada&customers=150");
@@ -238,6 +257,37 @@ describe("the page's script", () => {
     ];
     fire("#filter", "submit");
     await shows("/admin?q=Ada+Ltd&credential_status=active");
+  });
+
+  it("does not page from the old records while a search is in flight", async () => {
+    const { document, addresses, fire } = load("?q=old");
+    const filter = document.querySelector("#filter");
+    filter.entries = [["q", "new"]];
+    const { fetched, answer } = holdReads();
+    fire("#filter", "submit");
+    fire("#registry", "click", oldPager);
+    expect(fetched).toEqual(["/admin?q=new"]);
+
+    answer();
+    await vi.waitFor(() => expect(filter.getAttribute("aria-busy")).toBeNull());
+    expect(addresses).toEqual(["/admin?q=new"]);
+    // Once the search has answered, paging works again.
+    fire("#registry", "click", oldPager);
+    expect(fetched).toEqual(["/admin?q=new", "/admin?q=old&customers=100"]);
+  });
+
+  it("does not page from the old records while a saved customer clears the filters", async () => {
+    const { addresses, fire } = load("?q=old");
+    const { fetched, answer } = holdReads();
+    fire("#customer", "submit");
+    await vi.waitFor(() => expect(fetched).toEqual(["/admin/api/customers", "/admin"]));
+    fire("#registry", "click", oldPager);
+    expect(fetched).toEqual(["/admin/api/customers", "/admin"]);
+
+    answer();
+    await vi.waitFor(() => expect(addresses).toEqual(["/admin"]));
+    fire("#registry", "click", oldPager);
+    expect(fetched.at(-1)).toBe("/admin?q=old&customers=100");
   });
 
   it("drops a search that Clear filters overtook", async () => {
