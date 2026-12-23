@@ -1,0 +1,312 @@
+import { env } from "cloudflare:test";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { adminClient, submitOnce } from "../worker/admin-client";
+import { callAdmin, signInAdmin } from "./admin-session";
+
+// Three pages of customers. The oldest five hold one credential in each state.
+const CUSTOMERS = 205;
+
+beforeAll(async () => {
+  await signInAdmin();
+  const count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)";
+  const credential = (id: number, expires: string | null, uses: number | null, revoked: boolean) =>
+    env.REGISTRY.prepare(
+      "INSERT INTO signing_credentials (id, customer_id, credential_digest, expires_at, max_uses, revoked_at) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(
+      `credential-${id}`,
+      `customer-${id}`,
+      `digest-${id}`,
+      expires,
+      uses,
+      revoked ? "2026-01-01T00:00:00.000Z" : null,
+    );
+  await env.REGISTRY.batch([
+    env.REGISTRY.prepare(
+      `INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, verified_by, verified_at) ${count} SELECT 'customer-' || i, 'Enterprise ' || i || '.', 'Ada Example', 'ada' || i || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z' FROM n`,
+    ).bind(CUSTOMERS),
+    credential(1, null, null, false),
+    credential(2, null, null, true),
+    credential(3, null, null, false),
+    credential(4, "2020-01-01T00:00:00.000Z", null, false),
+    credential(5, "2999-01-01T00:00:00.000Z", 1, false),
+    env.REGISTRY.prepare(
+      "UPDATE verified_customers SET revoked_at = '2026-01-01T00:00:00.000Z' WHERE id = 'customer-3'",
+    ),
+    env.REGISTRY.prepare(
+      "INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) VALUES ('audit-5', 'customer-5', 'credential-5', 'Enterprise 5.', 'Ada Example', 'ada5@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', 'request-five', 'signed-five', 'chain', 'test', '2026-01-02T00:00:00.000Z')",
+    ),
+  ]);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+async function page(query = ""): Promise<string> {
+  const reply = await callAdmin(`/admin${query}`);
+  expect(reply.status).toBe(200);
+  return reply.text();
+}
+
+/** The numbers of the customers, and of the credentials, that have a row. */
+const customers = (html: string) =>
+  [...html.matchAll(/<th scope="row">Enterprise (\d+)\.</g)].map((match) => Number(match[1]));
+const credentials = (html: string) =>
+  [...html.matchAll(/<th scope="row"><code>credential-(\d+)</g)].map((match) => Number(match[1]));
+
+/** Where a pager button goes. */
+const path = (html: string, label: string) =>
+  new RegExp(`data-path="([^"]+)">${label}<`).exec(html)?.[1]?.replaceAll("&amp;", "&") ?? "";
+
+it("searches the whole registry, not only the page on show, ignoring case", async () => {
+  const html = await page("?q=ENTERPRISE+5.");
+  expect(customers(html)).toEqual([5]);
+  expect(credentials(html)).toEqual([5]);
+  expect(html).toContain("request-five");
+
+  const byDigest = await page("?q=signed-five");
+  expect(customers(byDigest)).toEqual([]);
+  expect(byDigest).toContain("No matching records.");
+  expect(byDigest).toContain("request-five");
+
+  expect(credentials(await page("?q=credential-4"))).toEqual([4]);
+  expect(customers(await page("?q=ada17%40example"))).toEqual([17]);
+});
+
+it("filters customers and credentials by the status their rows show", async () => {
+  expect(customers(await page("?customer_status=revoked"))).toEqual([3]);
+  const active = await page("?customer_status=active&q=Enterprise+3.");
+  expect(customers(active)).toEqual([]);
+
+  for (const [status, found] of [
+    ["active", 1],
+    ["revoked", 2],
+    ["customer_revoked", 3],
+    ["expired", 4],
+    ["used_up", 5],
+  ] as const) {
+    const html = await page(`?credential_status=${status}`);
+    expect(credentials(html), status).toEqual([found]);
+    expect(html).toContain(`<span class="status status-${status}">`);
+  }
+
+  for (const query of ["customer_status=used_up", "credential_status=toString"])
+    expect((await callAdmin(`/admin?${query}`)).status, query).toBe(400);
+});
+
+it("goes back one page at a time and keeps the filters", async () => {
+  const first = await page("?q=Enterprise&customer_status=active");
+  expect(path(first, "Show newer customers")).toBe("");
+  const second = await page(path(first, "Show older customers").slice("/admin".length));
+  const third = await page(path(second, "Show older customers").slice("/admin".length));
+  expect(customers(third)).toHaveLength(4);
+
+  const back = path(third, "Show newer customers");
+  expect(back).toContain("q=Enterprise");
+  expect(back).toContain("customer_status=active");
+  const again = await page(back.slice("/admin".length));
+  expect(customers(again)).toEqual(customers(second));
+  const start = await page(path(again, "Show newer customers").slice("/admin".length));
+  expect(customers(start)).toEqual(customers(first));
+  expect((await callAdmin("/admin?customers=5,x")).status).toBe(400);
+});
+
+it("shows the filters in force, escaped", async () => {
+  const html = await page("?q=%22%3Cb%3E&credential_status=expired");
+  expect(html).toContain('value="&quot;&lt;b&gt;"');
+  expect(html).not.toContain("<b>");
+  expect(html).toContain('<option value="expired" selected>');
+});
+
+it("sets Revoke apart by shape as well as colour and hides the empty credential panel", async () => {
+  const html = await page("?q=Enterprise+1.");
+  const revokes = html.match(/<button[^>]*>Revoke<\/button>/g) ?? [];
+  // The customer's row, the credential's row and the confirmation.
+  expect(revokes).toHaveLength(3);
+  for (const button of revokes) expect(button).toContain('class="danger"');
+  expect(html).toContain('button.danger::before{content:"⚠');
+  expect(html).toContain('<h2 id="revoke-title">Revoke <span data-name></span>?</h2>');
+  expect(html).toContain("#new-credentials-section:not(:has(article)){display:none}");
+  expect(html).toContain('<section id="new-credentials-section"');
+});
+
+type FakeElement = ReturnType<typeof fakeProperties> & {
+  querySelector(selector: string): FakeElement;
+};
+
+function fakeProperties(name: string, focused: string[]) {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const attributes = new Map<string, string>();
+  return {
+    textContent: "",
+    value: "",
+    dataset: {} as Record<string, string>,
+    childNodes: [],
+    entries: [] as [string, string][],
+    listeners,
+    addEventListener: (type: string, listener: (event: unknown) => void) =>
+      void listeners.set(type, listener),
+    getAttribute: (key: string) => attributes.get(key) ?? null,
+    setAttribute: (key: string, value: string) => void attributes.set(key, value),
+    removeAttribute: (key: string) => void attributes.delete(key),
+    replaceChildren: () => {},
+    focus: () => void focused.push(name),
+    reset: () => {},
+  };
+}
+
+/** Just enough of a browser page for `adminClient`: every selector finds an element. */
+function fakeElement(name: string, focused: string[]): FakeElement {
+  const children = new Map<string, FakeElement>();
+  return {
+    ...fakeProperties(name, focused),
+    querySelector(selector: string) {
+      const found = children.get(selector) ?? fakeElement(selector, focused);
+      children.set(selector, found);
+      return found;
+    },
+  };
+}
+
+describe("the page's script", () => {
+  function load(search: string) {
+    const focused: string[] = [];
+    const fetched: string[] = [];
+    const addresses: string[] = [];
+    const document = fakeElement("document", focused);
+    vi.stubGlobal("document", document);
+    vi.stubGlobal("location", { pathname: "/admin", search });
+    vi.stubGlobal("history", {
+      replaceState: (_data: unknown, _unused: string, url: string) => void addresses.push(url),
+    });
+    vi.stubGlobal("addEventListener", () => {});
+    vi.stubGlobal("fetch", async (url: string) => {
+      fetched.push(url);
+      return new Response("<html></html>");
+    });
+    vi.stubGlobal(
+      "DOMParser",
+      class {
+        parseFromString() {
+          return fakeElement("parsed", focused);
+        }
+      },
+    );
+    vi.stubGlobal(
+      "FormData",
+      class {
+        readonly entries: [string, string][];
+        constructor(form: { entries: [string, string][] }) {
+          this.entries = form.entries;
+        }
+        [Symbol.iterator]() {
+          return this.entries[Symbol.iterator]();
+        }
+      },
+    );
+    adminClient(submitOnce);
+    const fire = (selector: string, type: string, target: unknown = null) =>
+      document.querySelector(selector).listeners.get(type)?.({ target, preventDefault: () => {} });
+    const shows = async (url: string) => {
+      await vi.waitFor(() => expect(addresses.at(-1)).toBe(url));
+      expect(fetched.at(-1)).toBe(url);
+    };
+    return { document, focused, addresses, fire, shows };
+  }
+
+  /** Hold every read until the test answers it. A change is answered at once. */
+  function holdReads() {
+    const fetched: string[] = [];
+    const held: ((reply: Response) => void)[] = [];
+    vi.stubGlobal("fetch", (url: string, options: { method?: string }) => {
+      fetched.push(url);
+      if (options.method === "POST") return Promise.resolve(new Response("{}"));
+      return new Promise<Response>((resolve) => void held.push(resolve));
+    });
+    const answer = () => held.shift()?.(new Response("<html></html>"));
+    return { fetched, answer };
+  }
+
+  const oldPager = {
+    closest: () => ({
+      dataset: { action: "page", table: "customers", path: "/admin?q=old&customers=100" },
+    }),
+  };
+
+  it("refreshes the page the address names", async () => {
+    const { fire, shows } = load("?q=ada&customers=150");
+    fire("#refresh", "submit");
+    await shows("/admin?q=ada&customers=150");
+  });
+
+  it("stays at the table it paged and keeps the address in step", async () => {
+    const { focused, fire, shows } = load("?q=ada&credentials=9");
+    const button = { dataset: { action: "page", table: "credentials", path: "/admin?q=ada" } };
+    fire("#registry", "click", { closest: () => button });
+    await shows("/admin?q=ada");
+    await vi.waitFor(() => expect(focused).toEqual(["#credentials-title"]));
+  });
+
+  it("searches without leaving the page, so a shown credential stays", async () => {
+    const { document, fire, shows } = load("");
+    document.querySelector("#filter").entries = [
+      ["q", "Ada Ltd"],
+      ["customer_status", ""],
+      ["credential_status", "active"],
+    ];
+    fire("#filter", "submit");
+    await shows("/admin?q=Ada+Ltd&credential_status=active");
+  });
+
+  it("does not page from the old records while a search is in flight", async () => {
+    const { document, addresses, fire } = load("?q=old");
+    const filter = document.querySelector("#filter");
+    filter.entries = [["q", "new"]];
+    const { fetched, answer } = holdReads();
+    fire("#filter", "submit");
+    fire("#registry", "click", oldPager);
+    expect(fetched).toEqual(["/admin?q=new"]);
+
+    answer();
+    await vi.waitFor(() => expect(filter.getAttribute("aria-busy")).toBeNull());
+    expect(addresses).toEqual(["/admin?q=new"]);
+    // Once the search has answered, paging works again.
+    fire("#registry", "click", oldPager);
+    expect(fetched).toEqual(["/admin?q=new", "/admin?q=old&customers=100"]);
+  });
+
+  it("does not page from the old records while a saved customer clears the filters", async () => {
+    const { addresses, fire } = load("?q=old");
+    const { fetched, answer } = holdReads();
+    fire("#customer", "submit");
+    await vi.waitFor(() => expect(fetched).toEqual(["/admin/api/customers", "/admin"]));
+    fire("#registry", "click", oldPager);
+    expect(fetched).toEqual(["/admin/api/customers", "/admin"]);
+
+    answer();
+    await vi.waitFor(() => expect(addresses).toEqual(["/admin"]));
+    fire("#registry", "click", oldPager);
+    expect(fetched.at(-1)).toBe("/admin?q=old&customers=100");
+  });
+
+  it("drops a search that Clear filters overtook", async () => {
+    const { document, fire } = load("");
+    const filter = document.querySelector("#filter");
+    filter.entries = [["q", "Ada Ltd"]];
+    let answer = (_reply: Response): void => {};
+    const search = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const fetched: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      fetched.push(url);
+      return url === "/admin" ? Promise.resolve(new Response("<html></html>")) : search;
+    });
+    fire("#filter", "submit");
+    filter.querySelector('[data-action="clear"]').listeners.get("click")?.({ preventDefault() {} });
+    answer(new Response("<html></html>"));
+    await vi.waitFor(() => expect(fetched).toEqual(["/admin?q=Ada+Ltd", "/admin"]));
+    await vi.waitFor(() => expect(filter.getAttribute("aria-busy")).toBeNull());
+  });
+});

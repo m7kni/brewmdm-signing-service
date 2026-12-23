@@ -29,17 +29,32 @@ export function parseCursor(value: string | null): number | null {
   return /^[1-9]\d{0,14}$/.test(value) ? Number(value) : null;
 }
 
+/**
+ * The admin page keeps every cursor it passed, comma-separated, so that it can step back one page.
+ * The last one is the page on show.
+ */
+export function parseTrail(value: string | null): number | null {
+  if (value === null) return parseCursor(null);
+  const cursors = value.split(",").map(parseCursor);
+  return cursors.includes(null) ? null : (cursors.at(-1) ?? null);
+}
+
+/** A further restriction on a page. Its `?` placeholders take `values`, in order. */
+export type Condition = { sql: string; values: string[] };
+
 /** A query for one page, newest first. It reads one row more, to learn whether a next page exists. */
 export function pageStatement(
   database: D1Database,
-  query: { columns: string; from: string; rowid: string },
+  query: { columns: string; from: string; rowid: string; where?: Condition[] },
   cursor: number,
 ): D1PreparedStatement {
+  const where = query.where ?? [];
+  const restrictions = where.map(({ sql }) => ` AND (${sql})`).join("");
   return database
     .prepare(
-      `SELECT ${query.rowid} AS page_cursor, ${query.columns} FROM ${query.from} WHERE ${query.rowid} < ? ORDER BY ${query.rowid} DESC LIMIT ?`,
+      `SELECT ${query.rowid} AS page_cursor, ${query.columns} FROM ${query.from} WHERE ${query.rowid} < ?${restrictions} ORDER BY ${query.rowid} DESC LIMIT ?`,
     )
-    .bind(cursor, PAGE_SIZE + 1);
+    .bind(cursor, ...where.flatMap(({ values }) => values), PAGE_SIZE + 1);
 }
 
 /** Turn the rows of a `pageStatement` into a page. */

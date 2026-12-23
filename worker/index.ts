@@ -30,7 +30,7 @@ import {
   Pkcs10CertificateRequest,
 } from "@peculiar/x509";
 import { accessKey } from "./access-keys";
-import { adminPage, readRegistry } from "./admin-page";
+import { adminPage, parseView, readRegistry } from "./admin-page";
 import { APPLE_ROOT_CA_PEM, APPLE_WWDR_G3_PEM, vendorCertificateChain } from "./apple-chain";
 import { escapeXml } from "./escape";
 import { listRecords, parseCursor, type RegistryTable, readAllRecords } from "./registry";
@@ -923,14 +923,12 @@ export async function admin(
     });
   if (pathname === "/admin") {
     const { searchParams } = new URL(request.url);
-    const customers = parseCursor(searchParams.get("customers"));
-    const credentials = parseCursor(searchParams.get("credentials"));
-    const audits = parseCursor(searchParams.get("audits"));
-    if (customers === null) return invalidCursor("customers");
-    if (credentials === null) return invalidCursor("credentials");
-    if (audits === null) return invalidCursor("audits");
-    const registry = await readRegistry(env.REGISTRY, { customers, credentials, audits });
-    return response(adminPage(registry, searchParams), 200, "text/html; charset=utf-8");
+    const view = parseView(searchParams);
+    if (typeof view === "string") return response(view, 400);
+    const now = new Date().toISOString();
+    const registry = await readRegistry(env.REGISTRY, view, now);
+    const page = adminPage(registry, searchParams, view, now);
+    return response(page, 200, "text/html; charset=utf-8");
   }
   const listing = /^\/admin\/api\/(customers|credentials|audits)$/.exec(pathname);
   if (listing && request.method === "GET") {

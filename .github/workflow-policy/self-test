@@ -1,0 +1,450 @@
+"""Prove the workflow policy engine beside this file, with this repository's policy file.
+
+Vended from rknightion/.github (vended/workflow-policy/). Run it as `python3 -I`, from the directory
+that holds the merge commit as candidate/, with BASE naming the pull request's base commit.
+"""
+
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+collector = Path(__file__).resolve().parent / "collect.rb"
+declaration = ".github/workflow-policy/policy.json"
+found = subprocess.run(
+    ["git", "-C", "candidate", "show", f"{os.environ['BASE']}:{declaration}"],
+    capture_output=True,
+    check=False,
+    text=True,
+)
+if found.returncode != 0:
+    raise SystemExit(f"Missing {declaration} on the base branch")
+runners = json.loads(found.stdout)["runners"]
+workflow = ".github/workflows/example.yml"
+ci = ".github/workflows/ci.yml"
+action = "fixtures/tool/action.yaml"
+caller = """on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: ./fixtures/tool
+"""
+manifest = """name: Fixture
+description: Synthetic composite
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: 'true'
+"""
+# Keep synthetic comments out of the workflow's own waiver scan.
+waiver = "# " + "zizmor: ignore[cache-poisoning] synthetic fixture"
+waived_step = f"      - uses: actions/cache@{'1' * 40} # v1.0.0 {waiver}"
+waived = caller.replace("      - uses: ./fixtures/tool", waived_step)
+repinned = waived.replace("1" * 40, "2" * 40).replace("v1.0.0", "v1.0.1")
+legacy = caller.replace("[push, pull_request]", "push").replace("ubuntu-24.04", "fixture-runner")
+reused = """on: pull_request
+jobs:
+  verify:
+    uses: ./.github/workflows/called.yml
+"""
+called = legacy.replace("on: push", "on: workflow_call")
+unapproved = reused.replace(
+    "./.github/workflows/called.yml", "example/ci/.github/workflows/check.yml@" + "1" * 40
+)
+unapproved += "    with:\n      runs-on: ubuntu-24.04\n"
+
+# Stand in for the shared workflow hub. Its audited contents are
+# synthetic, so give a copy of the collector their blob ids.
+scratch = tempfile.TemporaryDirectory()
+hub = Path(scratch.name) / "hub"
+shared = ".github/workflows/ac-evidence.yml"
+
+
+def hub_git(*args):
+    return subprocess.check_output(
+        [
+            "git",
+            "-C",
+            hub,
+            "-c",
+            "user.name=Workflow Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            *args,
+        ],
+        text=True,
+    ).strip()
+
+
+def hub_commit(name, data):
+    path = hub / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data, encoding="utf-8")
+    hub_git("add", "--", name)
+    hub_git("commit", "--quiet", "-m", "Fixture hub")
+    return hub_git("rev-parse", "HEAD")
+
+
+hub.mkdir()
+hub_git("init", "--quiet", "--template=", "--initial-branch=main")
+hub_git("config", "uploadpack.allowFilter", "true")
+audited = hub_commit(shared, called)
+blob = hub_git("rev-parse", f"{audited}:{shared}")
+released = hub_commit("CHANGELOG.md", "Release\n")
+hub_git("tag", "v1.0.0")
+altered = hub_commit(shared, called + "# Changed\n")
+hub_git("checkout", "--quiet", "-b", "outside", released)
+outside = hub_commit("CHANGELOG.md", "Not on main\n")
+
+
+def policy(rules, blobs=(blob,)):
+    return json.dumps({"audited_workflows": {"ac-evidence.yml": list(blobs)}, "runners": rules})
+
+
+def pinned(ref):
+    return unapproved.replace(
+        "example/ci/.github/workflows/check.yml@" + "1" * 40, f"rknightion/.github/{shared}@{ref}"
+    )
+
+
+unreadable = "unreadable shared workflow hub"
+not_commit = "Shared workflow ac-evidence.yml must be pinned to a full commit"
+fixtures = [
+    ("resolved local action", {workflow: caller, action: manifest}, {}, None),
+    (
+        "missing local action",
+        {workflow: caller},
+        {},
+        "Expected exactly one collected local action manifest",
+    ),
+    (
+        "ambiguous local action",
+        {workflow: caller, action: manifest, "fixtures/tool/action.yml": manifest},
+        {},
+        "Expected exactly one collected local action manifest",
+    ),
+    (
+        "nested local action",
+        {
+            workflow: caller,
+            action: manifest.replace(
+                "- shell: bash\n      run: 'true'", "- uses: ./fixtures/missing"
+            ),
+        },
+        {},
+        "Expected exactly one collected local action manifest",
+    ),
+    ("push-only runner", {workflow: legacy, action: manifest}, {}, None),
+    (
+        "extra pull request workflow",
+        {workflow: caller.replace("ubuntu-24.04", "fixture-runner"), action: manifest},
+        {},
+        "Expected an approved GitHub-hosted runner",
+    ),
+    (
+        "local reusable runner",
+        {workflow: reused, ".github/workflows/called.yml": called, action: manifest},
+        {},
+        "Expected an approved GitHub-hosted runner",
+    ),
+    (
+        "unapproved remote reusable",
+        {workflow: unapproved},
+        {},
+        "Expected an approved GitHub-hosted runner",
+    ),
+    ("shared workflow repin", {workflow: pinned(audited)}, {workflow: pinned(released)}, None),
+    (
+        "shared workflow changed",
+        {workflow: pinned(audited)},
+        {workflow: pinned(altered)},
+        "Shared workflow ac-evidence.yml changed at the pinned commit and needs a new audit",
+    ),
+    (
+        "shared workflow off main",
+        {workflow: pinned(audited)},
+        {workflow: pinned(outside)},
+        "Shared workflow ac-evidence.yml is pinned to a commit outside the hub's main branch",
+    ),
+    ("shared workflow tag", {workflow: pinned(audited)}, {workflow: pinned("v1.0.0")}, not_commit),
+    ("shared workflow branch", {workflow: pinned(audited)}, {workflow: pinned("main")}, not_commit),
+    (
+        unreadable,
+        {workflow: pinned(audited)},
+        {workflow: pinned(released)},
+        "Could not read the shared workflow hub",
+    ),
+    (
+        "shared workflow private runner",
+        {workflow: pinned(audited)},
+        {workflow: pinned(released).replace("ubuntu-24.04", "fixture-runner")},
+        "Expected an approved GitHub-hosted runner",
+    ),
+    ("waiver dependency repin", {workflow: waived}, {workflow: repinned}, None),
+    (
+        "waiver trigger move",
+        {workflow: waived},
+        {workflow: waived.replace("[push, pull_request]", "pull_request_target")},
+        "Inline lint exception scope changed",
+    ),
+    (
+        "waiver job move",
+        {workflow: waived},
+        {workflow: waived.replace("verify:", "other:")},
+        "Inline lint exception scope changed",
+    ),
+    (
+        "waiver step move",
+        {workflow: waived},
+        {workflow: waived.replace(waived_step, "      - run: 'true'\n" + waived_step)},
+        "Inline lint exception scope changed",
+    ),
+]
+
+refused = "Expected an approved GitHub-hosted runner"
+
+
+def expression(text):
+    return "$" + "{{ " + text + " }}"
+
+
+# Runner values no repository may use unless its declaration names the job.
+for label, value in [
+    ("private label", "ci-fleet-x64-small"),
+    (
+        "conditional runner",
+        expression("github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04'"),
+    ),
+    ("another hosted label", "ubuntu-latest"),
+    ("runner array", ["ubuntu-24.04", "ci-fleet-x64-small"]),
+    ("runner group", {"group": "zoomies-private"}),
+]:
+    job = {"runs-on": value, "steps": [{"run": "true"}]}
+    text = json.dumps({"on": "pull_request", "jobs": {"verify": job}})
+    fixtures.append((label, {workflow: text}, {}, refused))
+matrix_job = {
+    "strategy": {"matrix": {"runner": ["ci-fleet-x64-small"]}},
+    "runs-on": expression("matrix.runner"),
+    "steps": [{"run": "true"}],
+}
+fixtures.append(
+    (
+        "matrix in an undeclared job",
+        {workflow: json.dumps({"on": "pull_request", "jobs": {"verify": matrix_job}})},
+        {},
+        refused,
+    )
+)
+fixtures.append(
+    (
+        "bare label to a reusable",
+        {
+            workflow: reused,
+            ".github/workflows/called.yml": called.replace("fixture-runner", "ci-fleet-x64-small"),
+            action: manifest,
+        },
+        {},
+        refused,
+    )
+)
+
+# The policy file is the repository's own, and only its copy on the base branch counts.
+missing = (
+    f"Missing {declaration} on the base branch: it lists this repository's audited shared workflow "
+    "versions and runner exceptions"
+)
+invalid = f"Invalid {declaration} on the base branch"
+absent = {declaration: None, workflow: pinned(audited)}
+fixtures.append(("missing policy file", absent, {}, missing))
+fixtures.append(
+    ("policy file added by the pull request", absent, {declaration: policy({})}, missing)
+)
+for label, text in [
+    ("unreadable policy", "{"),
+    ("policy without runners", json.dumps({"audited_workflows": {}})),
+    ("policy without audits", json.dumps({"runners": {}})),
+    ("policy with another list", json.dumps({"audited_workflows": {}, "runners": {}, "x": {}})),
+    ("short audit entry", policy({}, ["abc"])),
+    ("private declaration", policy({ci: {"verify": "macos-pool"}})),
+    (
+        "private matrix declaration",
+        policy({ci: {"verify": {"matrix": {"include": [{"runner": "ci-fleet-x64-small"}]}}}}),
+    ),
+    (
+        "open matrix declaration",
+        policy(
+            {
+                ci: {
+                    "verify": {
+                        "matrix": {
+                            "include": [{"runner": "ubuntu-24.04"}],
+                            "runner": ["macos-pool"],
+                        }
+                    }
+                }
+            }
+        ),
+    ),
+]:
+    fixtures.append((label, {declaration: text, workflow: legacy}, {}, invalid))
+altered_blob = hub_git("rev-parse", f"{altered}:{shared}")
+fixtures.append(
+    (
+        "version approved by the pull request",
+        {workflow: pinned(audited)},
+        {workflow: pinned(altered), declaration: policy({}, [blob, altered_blob])},
+        "Shared workflow ac-evidence.yml changed at the pinned commit and needs a new audit",
+    )
+)
+fixtures.append(
+    (
+        "version approved on the base branch",
+        {workflow: pinned(audited), declaration: policy({}, [blob, altered_blob])},
+        {workflow: pinned(altered)},
+        None,
+    )
+)
+fixtures.append(
+    (
+        "runner declared by the pull request",
+        {workflow: caller.replace("ubuntu-24.04", "xcode-27"), action: manifest},
+        {declaration: policy({workflow: {"verify": "xcode-27"}})},
+        refused,
+    )
+)
+
+
+def declared_job(rule):
+    steps = [{"run": "true"}]
+    if isinstance(rule, dict):
+        return {
+            "strategy": {"matrix": rule["matrix"]},
+            "runs-on": expression("matrix.runner"),
+            "steps": steps,
+        }
+    return {"runs-on": rule, "steps": steps}
+
+
+# Every exception this repository declares: the exact job passes and near misses do not.
+for path, jobs in runners.items():
+    for name, rule in jobs.items():
+        exact = declared_job(rule)
+        swaps = [
+            "ubuntu-latest",
+            "macos-latest",
+            "macos-pool",
+            "brewmdm-signing",
+            "ci-fleet-x64-small",
+        ]
+        swaps += [
+            image
+            for image in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "xcode-27")
+            if image != rule
+        ]
+
+        def check(label, jobs, expected, *, on="pull_request", extra=None, target=path, job=name):
+            text = json.dumps({"on": on, "jobs": jobs})
+            files = {declaration: policy(runners), target: text, **(extra or {})}
+            fixtures.append((f"{label}: {target} {job}", files, {}, expected))
+
+        check("declared runner", {name: exact}, None)
+        check("declared runner on a manual run", {name: exact}, None, on="workflow_dispatch")
+        for swap in swaps:
+            changed = {**exact, "runs-on": swap}
+            check(f"changed to {swap}", {name: changed}, refused)
+            check(
+                f"changed to {swap} on a manual run",
+                {name: changed},
+                refused,
+                on="workflow_dispatch",
+            )
+        check(
+            "called workflow in a declared job",
+            {name: {**exact, "uses": "./.github/workflows/called.yml"}},
+            refused,
+            extra={
+                ".github/workflows/called.yml": called.replace("fixture-runner", "ubuntu-24.04"),
+                action: manifest,
+            },
+        )
+        if rule != "ubuntu-24.04":
+            check("same runner in another job", {"undeclared-job": exact}, refused)
+            check(
+                "same runner in another workflow",
+                {name: exact},
+                refused,
+                target=".github/workflows/undeclared.yml",
+            )
+        if isinstance(rule, dict):
+            legs = rule["matrix"]["include"]
+            for label, include in [
+                ("changed matrix leg", [{**legs[0], "runner": "macos-pool"}, *legs[1:]]),
+                ("added matrix leg", [*legs, {**legs[0], "runner": "macos-pool"}]),
+            ]:
+                changed = {**exact, "strategy": {"matrix": {"include": include}}}
+                check(label, {name: changed}, refused)
+
+failures = []
+for label, files, changes, expected in fixtures:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        candidate = root / "candidate"
+        candidate.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", candidate, *args], text=True).strip()  # noqa: B023
+
+        def write_files(paths):
+            for name, data in paths.items():
+                path = candidate / name  # noqa: B023 - runs in this iteration only
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(data, encoding="utf-8")
+            git(
+                "add",
+                "--",
+                ".github",
+                *(["fixtures"] if (candidate / "fixtures").exists() else []),  # noqa: B023
+            )
+
+        git("init", "--quiet", "--template=")
+        git("config", "user.name", "Workflow Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        base_files = {declaration: policy({}), ".github/actionlint.yaml": "{}\n", **files}
+        write_files({name: data for name, data in base_files.items() if data is not None})
+        git("commit", "--quiet", "-m", "Fixture base")
+        base = git("rev-parse", "HEAD")
+        write_files(changes)
+        tree = git("write-tree")
+        head = git("commit-tree", tree, "-p", base, "-m", "Fixture head")
+        merge = git("commit-tree", tree, "-p", base, "-p", head, "-m", "Fixture merge")
+        git("reset", "--quiet", "--soft", merge)
+        source = root / "missing" if label == unreadable else hub
+        env = {
+            **os.environ,
+            "BASE": base,
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"url.{source.as_uri()}.insteadOf",
+            "GIT_CONFIG_VALUE_0": "https://github.com/rknightion/.github.git",
+        }
+        result = subprocess.run(
+            ["ruby", collector],
+            check=False,
+            cwd=root,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+    if expected is None and result.returncode != 0:
+        failures.append(f"{label}: expected policy acceptance\n{result.stdout}")
+    elif expected and result.returncode == 0:
+        failures.append(f"{label}: expected policy rejection: {expected}")
+    elif expected and expected not in result.stdout.splitlines():
+        failures.append(f"{label}: wrong policy rejection; expected {expected}\n{result.stdout}")
+    else:
+        print(f"{label}: passed")
+if failures:
+    raise SystemExit("\n".join(failures))
