@@ -72,7 +72,7 @@ it("puts Issue and Revoke on the rows and shows a credential's uses beside its l
   expect(row(html, issuePath)).toContain(`data-path="/admin/api/customers/${customer}/revoke"`);
   const credentialRow = row(html, `/admin/api/credentials/${id}/revoke`);
   expect(credentialRow).toContain("<td>1 of 3</td>");
-  expect(credentialRow).toContain("<td>Active</td>");
+  expect(credentialRow).toContain('<td><span class="status status-active">Active</span></td>');
   const audit = row(html, "Audited Ltd");
   expect(audit).toContain("2026-01-02 03:04 UTC");
   expect(audit).toContain("request-digest");
@@ -88,6 +88,9 @@ it("puts Issue and Revoke on the rows and shows a credential's uses beside its l
     "eligibility_category",
     "verification_notes",
     "verified_by",
+    "q",
+    "customer_status",
+    "credential_status",
     "expires_in_days",
     "max_uses",
   ]);
@@ -99,7 +102,9 @@ it("offers no action on a revoked customer and marks its credentials", async () 
   expect((await callAdmin(`/admin/api/customers/${customer}/revoke`, {})).status).toBe(204);
   const html = await page();
   expect(html).not.toContain(`/admin/api/customers/${customer}/`);
-  expect(row(html, `/admin/api/credentials/${id}/revoke`)).toContain("<td>Customer revoked</td>");
+  expect(row(html, `/admin/api/credentials/${id}/revoke`)).toContain(
+    '<td><span class="status status-customer_revoked">Customer revoked</span></td>',
+  );
 });
 
 it("escapes stored values in text and attributes", async () => {
@@ -124,7 +129,13 @@ it("labels every field, gives every form its own alert and keeps wide tables in 
   expect(labels).toEqual(fields.map((field) => field.id));
 
   const forms = await elements(html, "form");
-  expect(forms.map((form) => form.id)).toEqual(["customer", "refresh", "issue", "revoke"]);
+  expect(forms.map((form) => form.id)).toEqual([
+    "customer",
+    "filter",
+    "refresh",
+    "issue",
+    "revoke",
+  ]);
   for (const { id } of forms) {
     expect(await elements(html, `form#${id} [role="alert"]`)).toHaveLength(1);
     const [submit, ...others] = await elements(html, `form#${id} button[type="submit"]`);
