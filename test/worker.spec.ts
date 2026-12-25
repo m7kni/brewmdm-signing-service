@@ -24,6 +24,8 @@ import {
 } from "../worker/index";
 import signingContract from "../docs/self-hosting.md?raw";
 import defaultConfiguration from "../wrangler.toml?raw";
+import { base64Url, createAccessFixture, serviceEmail } from "./admin-session";
+import { forwardProxy } from "./d1-proxy";
 
 const text = new TextEncoder();
 const utf8 = new TextDecoder();
@@ -190,6 +192,40 @@ async function digest(value: string): Promise<string> {
     .join("");
 }
 
+function newBearerToken(id: string = crypto.randomUUID()): string {
+  return `bmv1.${id}.${base64Url(crypto.getRandomValues(new Uint8Array(32)))}`;
+}
+
+async function createSigningFixture() {
+  const generated = await generatedChain();
+  const id = crypto.randomUUID();
+  const customer = crypto.randomUUID();
+  const bearer = newBearerToken(id);
+  await env.REGISTRY.prepare(
+    "INSERT INTO verified_customers (id,enterprise_name,contact_name,contact_email,verified_by,verified_at) VALUES (?,?,?,?,?,?)",
+  )
+    .bind(customer, "Test", "Test", "test@example.test", "Test", new Date().toISOString())
+    .run();
+  await env.REGISTRY.prepare(
+    "INSERT INTO signing_credentials(id,customer_id,credential_digest) VALUES(?,?,?)",
+  )
+    .bind(id, customer, await digest(bearer))
+    .run();
+  const body = await csr(await generatedRsa());
+  const request = () =>
+    new Request("https://signing.example.test/sign", {
+      method: "POST",
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/pkcs10" },
+      body,
+    });
+  const config: SigningEnv = {
+    REGISTRY: env.REGISTRY,
+    MDM_VENDOR_PRIVATE_KEY_PEM: generated.privateKey,
+    MDM_VENDOR_CERT_PEM: generated.leaf,
+  };
+  return { generated, id, body, request, config };
+}
+
 function base64(value: Uint8Array): string {
   return btoa(String.fromCharCode(...value));
 }
@@ -253,10 +289,7 @@ describe("vendor signing worker", () => {
   it("signs a generated CSR only with an active credential and commits its immutable audit in D1", async () => {
     const { leaf, privateKey, policy } = await generatedChain();
     const credentialID = crypto.randomUUID();
-    const bearer = `bmv1.${credentialID}.${base64(crypto.getRandomValues(new Uint8Array(32)))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=/g, "")}`;
+    const bearer = newBearerToken(credentialID);
     const customerID = crypto.randomUUID();
     await env.REGISTRY.prepare(
       "INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, verified_by, verified_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -335,12 +368,7 @@ describe("vendor signing worker", () => {
   });
 
   it("refuses unknown credentials and malformed certificate requests before signing", async () => {
-    const unknown = `bmv1.${crypto.randomUUID()}.${base64(
-      crypto.getRandomValues(new Uint8Array(32)),
-    )
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=/g, "")}`;
+    const unknown = newBearerToken();
     const response = await SELF.fetch("https://example.com/sign", {
       method: "POST",
       headers: { authorization: `Bearer ${unknown}`, "content-type": "application/pkcs10" },
@@ -398,7 +426,6 @@ it("refuses signed malformed request-info and weak RSA requests", async () => {
 });
 
 it("validates the admin JWT, requires the exact identity and guards mutations", async () => {
-  const serviceEmail = "signing-admin@example.test";
   const otherEmail = "different-service@example.test";
   const origin = "https://signing.example.test";
   // An issuer of its own: the Worker keeps each issuer's keys between requests.
@@ -410,32 +437,7 @@ it("validates the admin JWT, requires the exact identity and guards mutations", 
   const bindings = { ...registry, ADMIN_SERVICE_EMAIL: serviceEmail };
   const run = (request: Request, config: SigningEnv) =>
     admin(request, config, new URL(request.url).pathname, access);
-  const key = await generatedRsa();
-  const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
-  const fetchSpy = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => Response.json({ keys: [{ ...jwk, kid: "test" }] }));
-  const encode = (value: Uint8Array) =>
-    base64(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-  const claims = {
-    iss: access.issuer,
-    aud: access.audience,
-    email: serviceEmail,
-    exp: Math.floor(Date.now() / 1000) + 60,
-  };
-  const token = async (overrides: Record<string, unknown> = {}) => {
-    const body =
-      encode(text.encode(JSON.stringify({ alg: "RS256", kid: "test" }))) +
-      "." +
-      encode(text.encode(JSON.stringify({ ...claims, ...overrides })));
-    return (
-      body +
-      "." +
-      encode(
-        new Uint8Array(await crypto.subtle.sign(rsaAlgorithm, key.privateKey, text.encode(body))),
-      )
-    );
-  };
+  const { fetchSpy, token } = await createAccessFixture(access, serviceEmail);
   try {
     const valid = await token();
     const get = (jwt: string, config: SigningEnv = bindings) =>
@@ -462,7 +464,7 @@ it("validates the admin JWT, requires the exact identity and guards mutations", 
     ])
       expect((await get(await token(overrides))).status).toBe(401);
     const parts = valid.split(".");
-    parts[2] = encode(new Uint8Array(256));
+    parts[2] = base64Url(new Uint8Array(256));
     expect((await get(parts.join("."))).status).toBe(401);
 
     expect((await get(valid, registry)).status).toBe(401);
@@ -528,65 +530,24 @@ it("validates the admin JWT, requires the exact identity and guards mutations", 
 });
 
 function auditHook(database: D1Database, before: () => Promise<void>): D1Database {
-  return new Proxy(database, {
-    get(target, property) {
-      if (property !== "prepare") {
-        const value = Reflect.get(target, property);
-        return typeof value === "function" ? value.bind(target) : value;
-      }
-      return (query: string) => {
-        const statement = target.prepare(query);
-        if (!query.startsWith("INSERT INTO signing_audits")) return statement;
-        const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
-          new Proxy(statement, {
-            get(target, property) {
-              if (property === "bind")
-                return (...values: unknown[]) => wrap(target.bind(...values));
-              if (property === "run")
-                return async () => {
-                  await before();
-                  return target.run();
-                };
-              const value = Reflect.get(target, property);
-              return typeof value === "function" ? value.bind(target) : value;
-            },
-          });
-        return wrap(statement);
-      };
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+    forwardProxy(statement, {
+      bind: (...values: unknown[]) => wrap(statement.bind(...values)),
+      run: async () => {
+        await before();
+        return statement.run();
+      },
+    });
+  return forwardProxy(database, {
+    prepare: (query: string) => {
+      const statement = database.prepare(query);
+      return query.startsWith("INSERT INTO signing_audits") ? wrap(statement) : statement;
     },
   });
 }
 
 it("refuses wrong production chain, audit failure and revocation at the final D1 insert", async () => {
-  const generated = await generatedChain();
-  const id = crypto.randomUUID(),
-    customer = crypto.randomUUID();
-  const bearer = `bmv1.${id}.${base64(crypto.getRandomValues(new Uint8Array(32)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "")}`;
-  await env.REGISTRY.prepare(
-    "INSERT INTO verified_customers (id,enterprise_name,contact_name,contact_email,verified_by,verified_at) VALUES (?,?,?,?,?,?)",
-  )
-    .bind(customer, "Test", "Test", "test@example.test", "Test", new Date().toISOString())
-    .run();
-  await env.REGISTRY.prepare(
-    "INSERT INTO signing_credentials(id,customer_id,credential_digest) VALUES(?,?,?)",
-  )
-    .bind(id, customer, await digest(bearer))
-    .run();
-  const body = await csr(await generatedRsa());
-  const request = () =>
-    new Request("https://signing.example.test/sign", {
-      method: "POST",
-      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/pkcs10" },
-      body,
-    });
-  const config: SigningEnv = {
-    REGISTRY: env.REGISTRY,
-    MDM_VENDOR_PRIVATE_KEY_PEM: generated.privateKey,
-    MDM_VENDOR_CERT_PEM: generated.leaf,
-  };
+  const { generated, id, request, config } = await createSigningFixture();
   // A leaf that does not chain to Apple's certificates is refused even when its own pin is configured.
   const pinned = { ...config, MDM_VENDOR_SPKI_SHA256: generated.policy.vendorSPKI };
   expect((await handleSigningRequest(request(), pinned)).status).toBe(503);
@@ -615,35 +576,7 @@ it("refuses wrong production chain, audit failure and revocation at the final D1
 });
 
 it("logs the failing signing stage without key material", async () => {
-  const generated = await generatedChain();
-  const id = crypto.randomUUID(),
-    customer = crypto.randomUUID();
-  const bearer = `bmv1.${id}.${base64(crypto.getRandomValues(new Uint8Array(32)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "")}`;
-  await env.REGISTRY.prepare(
-    "INSERT INTO verified_customers (id,enterprise_name,contact_name,contact_email,verified_by,verified_at) VALUES (?,?,?,?,?,?)",
-  )
-    .bind(customer, "Test", "Test", "test@example.test", "Test", new Date().toISOString())
-    .run();
-  await env.REGISTRY.prepare(
-    "INSERT INTO signing_credentials(id,customer_id,credential_digest) VALUES(?,?,?)",
-  )
-    .bind(id, customer, await digest(bearer))
-    .run();
-  const body = await csr(await generatedRsa());
-  const request = () =>
-    new Request("https://signing.example.test/sign", {
-      method: "POST",
-      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/pkcs10" },
-      body,
-    });
-  const config: SigningEnv = {
-    REGISTRY: env.REGISTRY,
-    MDM_VENDOR_PRIVATE_KEY_PEM: generated.privateKey,
-    MDM_VENDOR_CERT_PEM: generated.leaf,
-  };
+  const { generated, body, request, config } = await createSigningFixture();
   const spy = vi.spyOn(console, "error").mockImplementation(() => {});
   // stageOf clears the spy per scenario, so keep every scenario's calls for the privacy checks.
   const allCalls: unknown[][] = [];
@@ -735,10 +668,7 @@ it("enforces credential expiry, max_uses, rolling signing quota and atomic races
 
   const makeCred = async (expiresAt: string | null, maxUses: number | null) => {
     const id = crypto.randomUUID();
-    const bearer = `bmv1.${id}.${base64(crypto.getRandomValues(new Uint8Array(32)))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=/g, "")}`;
+    const bearer = newBearerToken(id);
     await env.REGISTRY.prepare(
       "INSERT INTO signing_credentials (id, customer_id, credential_digest, expires_at, max_uses) VALUES (?, ?, ?, ?, ?)",
     )
@@ -795,7 +725,6 @@ it("enforces credential expiry, max_uses, rolling signing quota and atomic races
 }, 30_000);
 
 it("enforces Attachment 10 eligibility metadata, credential options and authenticated digest-free export", async () => {
-  const serviceEmail = "signing-admin@example.test";
   const origin = "https://signing.example.test";
   // An issuer of its own: the Worker keeps each issuer's keys between requests.
   const access = {
@@ -805,44 +734,23 @@ it("enforces Attachment 10 eligibility metadata, credential options and authenti
   const bindings: SigningEnv = { REGISTRY: env.REGISTRY, ADMIN_SERVICE_EMAIL: serviceEmail };
   const run = (request: Request, config: SigningEnv = bindings) =>
     admin(request, config, new URL(request.url).pathname, access);
-  const key = await generatedRsa();
-  const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
-  const fetchSpy = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => Response.json({ keys: [{ ...jwk, kid: "test" }] }));
-  const encode = (value: Uint8Array) =>
-    base64(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-  const headerAndClaims = `${encode(text.encode(JSON.stringify({ alg: "RS256", kid: "test" })))}.${encode(
-    text.encode(
-      JSON.stringify({
-        iss: access.issuer,
-        aud: access.audience,
-        email: serviceEmail,
-        exp: Math.floor(Date.now() / 1000) + 60,
-      }),
-    ),
-  )}`;
-  const jwt = `${headerAndClaims}.${encode(
-    new Uint8Array(
-      await crypto.subtle.sign(rsaAlgorithm, key.privateKey, text.encode(headerAndClaims)),
-    ),
-  )}`;
-
-  const postJson = (path: string, body: unknown) =>
-    run(
-      new Request(`${origin}${path}`, {
-        method: "POST",
-        headers: {
-          "cf-access-jwt-assertion": jwt,
-          "content-type": "application/json",
-          origin,
-          "sec-fetch-site": "same-origin",
-        },
-        body: JSON.stringify(body),
-      }),
-    );
+  const { fetchSpy, token } = await createAccessFixture(access, serviceEmail);
 
   try {
+    const jwt = await token();
+    const postJson = (path: string, body: unknown) =>
+      run(
+        new Request(`${origin}${path}`, {
+          method: "POST",
+          headers: {
+            "cf-access-jwt-assertion": jwt,
+            "content-type": "application/json",
+            origin,
+            "sec-fetch-site": "same-origin",
+          },
+          body: JSON.stringify(body),
+        }),
+      );
     // Missing or personal/consumer eligibility category is refused.
     for (const invalidCategory of [undefined, "", "personal", "consumer", "ENTERPRISE"]) {
       const bad = await postJson("/admin/api/customers", {
@@ -938,7 +846,6 @@ it("enforces Attachment 10 eligibility metadata, credential options and authenti
 });
 
 it("writes a checksummed daily registry backup to R2 via scheduled cron and authenticated admin trigger", async () => {
-  const serviceEmail = "signing-admin@example.test";
   const origin = "https://signing.example.test";
   // An issuer of its own: the Worker keeps each issuer's keys between requests.
   const access = {
@@ -1029,29 +936,9 @@ it("writes a checksummed daily registry backup to R2 via scheduled cron and auth
   await Promise.all(pending);
 
   // Admin POST /admin/api/backup requires Access JWT and same-origin CSRF.
-  const key = await generatedRsa();
-  const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
-  const fetchSpy = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => Response.json({ keys: [{ ...jwk, kid: "test" }] }));
-  const encode = (value: Uint8Array) =>
-    base64(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-  const headerAndClaims = `${encode(text.encode(JSON.stringify({ alg: "RS256", kid: "test" })))}.${encode(
-    text.encode(
-      JSON.stringify({
-        iss: access.issuer,
-        aud: access.audience,
-        email: serviceEmail,
-        exp: Math.floor(Date.now() / 1000) + 60,
-      }),
-    ),
-  )}`;
-  const jwt = `${headerAndClaims}.${encode(
-    new Uint8Array(
-      await crypto.subtle.sign(rsaAlgorithm, key.privateKey, text.encode(headerAndClaims)),
-    ),
-  )}`;
+  const { fetchSpy, token } = await createAccessFixture(access, serviceEmail);
   try {
+    const jwt = await token();
     expect((await run(new Request(`${origin}/admin/api/backup`, { method: "POST" }))).status).toBe(
       401,
     );
@@ -1095,7 +982,6 @@ it("writes a checksummed daily registry backup to R2 via scheduled cron and auth
 });
 
 it("takes the admin Access issuer and audience from configuration and refuses without them", async () => {
-  const serviceEmail = "signing-admin@example.test";
   const issuer = "https://access.example.test";
   const audience = "0123456789abcdef".repeat(4);
   const configured = {
@@ -1104,38 +990,18 @@ it("takes the admin Access issuer and audience from configuration and refuses wi
     ADMIN_ACCESS_ISSUER: issuer,
     ADMIN_ACCESS_AUDIENCE: audience,
   } as SigningEnv;
-  const key = await generatedRsa();
-  const jwk = await crypto.subtle.exportKey("jwk", key.publicKey);
-  const fetchSpy = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async () => Response.json({ keys: [{ ...jwk, kid: "test" }] }));
-  const encode = (value: Uint8Array) =>
-    base64(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-  const headerAndClaims = `${encode(text.encode(JSON.stringify({ alg: "RS256", kid: "test" })))}.${encode(
-    text.encode(
-      JSON.stringify({
-        iss: issuer,
-        aud: audience,
-        email: serviceEmail,
-        exp: Math.floor(Date.now() / 1000) + 60,
-      }),
-    ),
-  )}`;
-  const jwt = `${headerAndClaims}.${encode(
-    new Uint8Array(
-      await crypto.subtle.sign(rsaAlgorithm, key.privateKey, text.encode(headerAndClaims)),
-    ),
-  )}`;
-  // No trust argument: the issuer and audience must come from the bindings.
-  const get = (config: SigningEnv) =>
-    admin(
-      new Request("https://signing.example.test/admin/api/customers", {
-        headers: { "cf-access-jwt-assertion": jwt },
-      }),
-      config,
-      "/admin/api/customers",
-    );
+  const { fetchSpy, token } = await createAccessFixture({ issuer, audience }, serviceEmail);
   try {
+    const jwt = await token();
+    // No trust argument: the issuer and audience must come from the bindings.
+    const get = (config: SigningEnv) =>
+      admin(
+        new Request("https://signing.example.test/admin/api/customers", {
+          headers: { "cf-access-jwt-assertion": jwt },
+        }),
+        config,
+        "/admin/api/customers",
+      );
     expect((await get(configured)).status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledWith(`${issuer}/cdn-cgi/access/certs`, expect.anything());
     for (const override of [
@@ -1157,35 +1023,7 @@ it("takes the admin Access issuer and audience from configuration and refuses wi
 });
 
 it("refuses to sign at the vendor identity stage when no valid vendor pin is configured", async () => {
-  const generated = await generatedChain();
-  const id = crypto.randomUUID(),
-    customer = crypto.randomUUID();
-  const bearer = `bmv1.${id}.${base64(crypto.getRandomValues(new Uint8Array(32)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "")}`;
-  await env.REGISTRY.prepare(
-    "INSERT INTO verified_customers (id,enterprise_name,contact_name,contact_email,verified_by,verified_at) VALUES (?,?,?,?,?,?)",
-  )
-    .bind(customer, "Test", "Test", "test@example.test", "Test", new Date().toISOString())
-    .run();
-  await env.REGISTRY.prepare(
-    "INSERT INTO signing_credentials(id,customer_id,credential_digest) VALUES(?,?,?)",
-  )
-    .bind(id, customer, await digest(bearer))
-    .run();
-  const body = await csr(await generatedRsa());
-  const request = () =>
-    new Request("https://signing.example.test/sign", {
-      method: "POST",
-      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/pkcs10" },
-      body,
-    });
-  const secrets = {
-    REGISTRY: env.REGISTRY,
-    MDM_VENDOR_PRIVATE_KEY_PEM: generated.privateKey,
-    MDM_VENDOR_CERT_PEM: generated.leaf,
-  };
+  const { generated, id, request, config: secrets } = await createSigningFixture();
   const spy = vi.spyOn(console, "error").mockImplementation(() => {});
   try {
     // The pin is the lowercase hex SHA-256 of the vendor certificate's public key. Absent,
@@ -1239,11 +1077,6 @@ it("builds the signing policy from the configured pin and the pinned Apple chain
 it("refuses signing with the documented codes and never says whether a credential exists", async () => {
   const hour = 60 * 60 * 1000;
   const ago = (milliseconds: number) => new Date(Date.now() - milliseconds).toISOString();
-  const newBearer = (id: string = crypto.randomUUID()) =>
-    `bmv1.${id}.${base64(crypto.getRandomValues(new Uint8Array(32)))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=/g, "")}`;
   const customer = crypto.randomUUID();
   await env.REGISTRY.prepare(
     "INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, verified_by, verified_at) VALUES (?, 'Codes Ltd', 'Ada Example', 'ada@example.test', 'fixture-verifier', ?)",
@@ -1255,7 +1088,7 @@ it("refuses signing with the documented codes and never says whether a credentia
     signings: string[] = [],
   ) => {
     const id = crypto.randomUUID();
-    const bearer = newBearer(id);
+    const bearer = newBearerToken(id);
     await env.REGISTRY.prepare(
       "INSERT INTO signing_credentials (id, customer_id, credential_digest, expires_at, revoked_at, max_uses) VALUES (?, ?, ?, ?, ?, ?)",
     )
@@ -1310,19 +1143,19 @@ it("refuses signing with the documented codes and never says whether a credentia
     );
 
     // Everything a caller without a usable credential can try gets one and the same answer.
-    const unknown = await refused(await post(newBearer(), request));
+    const unknown = await refused(await post(newBearerToken(), request));
     expect(unknown).toEqual({ status: 401, code: "credential_refused", body: "Unauthorized" });
     for (const bearer of [
       null,
       "malformed",
-      newBearer(active.id),
+      newBearerToken(active.id),
       (await issue({ expires_at: ago(hour) })).bearer,
       (await issue({ revoked_at: ago(hour) })).bearer,
     ])
       expect(await refused(await post(bearer, request))).toEqual(unknown);
     // A wrong secret learns nothing about the limits of the credential it names either.
     const used = await issue({ max_uses: 1 }, [ago(48 * hour)]);
-    expect(await refused(await post(newBearer(used.id), request))).toEqual(unknown);
+    expect(await refused(await post(newBearerToken(used.id), request))).toEqual(unknown);
     expect((await refused(await post(used.bearer, request))).code).toBe("lifetime_limit_reached");
 
     // Five signings fill the window, so the fifth newest decides when it opens again: in an hour.

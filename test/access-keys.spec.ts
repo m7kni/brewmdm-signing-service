@@ -1,36 +1,24 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { admin } from "../worker/index";
+import { type AccessSigner, createAccessSigner, signAccessJwt } from "./admin-session";
 
-const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
 const email = "signing-admin@example.test";
 const audience = "signing-admin-test";
-const encoder = new TextEncoder();
 const MINUTE = 60_000;
 
-type Signer = { kid: string; privateKey: CryptoKey; jwk: JsonWebKey & { kid: string } };
-let first: Signer;
-let second: Signer;
+let first: AccessSigner;
+let second: AccessSigner;
 let issuer = "";
 let now = 0;
-let published: Signer[] = [];
+let published: AccessSigner[] = [];
 let fetches: RequestInit[] = [];
 let respond: (init: RequestInit) => Response | Promise<Response>;
 
-async function signer(kid: string): Promise<Signer> {
-  const pair = (await crypto.subtle.generateKey(
-    { ...algorithm, modulusLength: 2048, publicExponent: Uint8Array.of(1, 0, 1) },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const jwk = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
-  return { kid, privateKey: pair.privateKey, jwk: { ...jwk, kid } };
-}
-
 beforeAll(async () => {
   await applyD1Migrations(env.REGISTRY, env.TEST_MIGRATIONS);
-  first = await signer("first");
-  second = await signer("second");
+  first = await createAccessSigner("first");
+  second = await createAccessSigner("second");
 });
 
 let run = 0;
@@ -54,26 +42,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function base64Url(value: Uint8Array): string {
-  return btoa(String.fromCharCode(...value))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=/g, "");
-}
-
 /** The status of an admin read with a token from `by`, valid unless `claims` or `kid` change it. */
-async function read(by: Signer, claims: object = {}, kid = by.kid): Promise<number> {
-  const body = [
-    { alg: "RS256", kid },
+async function read(by: AccessSigner, claims: object = {}, kid = by.kid): Promise<number> {
+  const jwt = await signAccessJwt(
+    by,
     { iss: issuer, aud: audience, email, exp: Math.floor(now / 1000) + 600, ...claims },
-  ]
-    .map((part) => base64Url(encoder.encode(JSON.stringify(part))))
-    .join(".");
-  const signature = await crypto.subtle.sign(algorithm, by.privateKey, encoder.encode(body));
+    kid,
+  );
   const reply = await admin(
     new Request("https://signing.example.test/admin/api/customers", {
       headers: {
-        "cf-access-jwt-assertion": `${body}.${base64Url(new Uint8Array(signature))}`,
+        "cf-access-jwt-assertion": jwt,
       },
     }),
     { REGISTRY: env.REGISTRY, ADMIN_SERVICE_EMAIL: email },
