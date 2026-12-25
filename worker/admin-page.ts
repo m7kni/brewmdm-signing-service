@@ -55,11 +55,12 @@ const CUSTOMER_STATUSES = {
   active: { label: "Active", sql: "revoked_at IS NULL" },
   revoked: { label: "Revoked", sql: "revoked_at IS NOT NULL" },
 };
-/** Each `sql` matches what `credentialStatus` answers. A `?` in it is the present time. */
+/** Each filter matches `credentialStatus`. A `?` in `sql` is `now`; `after` filters the computed `uses`. */
 const CREDENTIAL_STATUSES = {
   active: {
     label: "Active",
-    sql: `${NOT_REVOKED} AND ${NOT_EXPIRED} AND (sc.max_uses IS NULL OR ${USES} < sc.max_uses)`,
+    sql: `${NOT_REVOKED} AND ${NOT_EXPIRED}`,
+    after: "max_uses IS NULL OR uses < max_uses",
   },
   revoked: { label: "Revoked", sql: "sc.revoked_at IS NOT NULL" },
   customer_revoked: {
@@ -69,9 +70,10 @@ const CREDENTIAL_STATUSES = {
   expired: { label: "Expired", sql: `${NOT_REVOKED} AND sc.expires_at <= ?` },
   used_up: {
     label: "Used up",
-    sql: `${NOT_REVOKED} AND ${NOT_EXPIRED} AND ${USES} >= sc.max_uses`,
+    sql: `${NOT_REVOKED} AND ${NOT_EXPIRED} AND sc.max_uses IS NOT NULL`,
+    after: "uses >= max_uses",
   },
-};
+} satisfies Record<string, { label: string; sql: string; after?: string }>;
 type CustomerStatus = keyof typeof CUSTOMER_STATUSES;
 type CredentialStatus = keyof typeof CREDENTIAL_STATUSES;
 
@@ -128,9 +130,11 @@ export async function readRegistry(
   if (customerStatus)
     customerWhere.push({ sql: CUSTOMER_STATUSES[customerStatus].sql, values: [] });
   const credentialWhere = searched(search, ["sc.id", "vc.enterprise_name"]);
+  const credentialAfter: Condition[] = [];
   if (credentialStatus) {
-    const { sql } = CREDENTIAL_STATUSES[credentialStatus];
-    credentialWhere.push({ sql, values: sql.includes("?") ? [now] : [] });
+    const status: { sql: string; after?: string } = CREDENTIAL_STATUSES[credentialStatus];
+    credentialWhere.push({ sql: status.sql, values: status.sql.includes("?") ? [now] : [] });
+    if (status.after) credentialAfter.push({ sql: status.after, values: [] });
   }
   const [customers, credentials, audits] = await database.batch([
     pageStatement(
@@ -151,6 +155,7 @@ export async function readRegistry(
         from: "signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id",
         rowid: "sc.rowid",
         where: credentialWhere,
+        after: credentialAfter,
       },
       cursors.credentials,
     ),

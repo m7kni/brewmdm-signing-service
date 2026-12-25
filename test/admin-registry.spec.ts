@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { adminClient, submitOnce } from "../worker/admin-client";
 import { callAdmin, signInAdmin } from "./admin-session";
+import { forwardProxy } from "./d1-proxy";
 
 // Three pages of customers. The oldest five hold one credential in each state.
 const CUSTOMERS = 205;
@@ -529,4 +530,204 @@ describe("the page's script", () => {
     await vi.waitFor(() => expect(notice.textContent).toBe("Revoked: customer Ada Ltd."));
     expect(focused.at(-1)).toBe("#registry-heading");
   });
+});
+
+type CapturedQuery = {
+  sql: string;
+  values: unknown[];
+  rowsRead: number;
+  results: Record<string, unknown>[];
+};
+
+function recordRegistryBatch(): { database: D1Database; batches: CapturedQuery[][] } {
+  const batches: CapturedQuery[][] = [];
+  const tracked = new WeakMap<
+    D1PreparedStatement,
+    { raw: D1PreparedStatement; sql: string; values: unknown[] }
+  >();
+  const wrap = (raw: D1PreparedStatement, sql: string, values: unknown[]): D1PreparedStatement => {
+    const proxy = forwardProxy(raw, {
+      bind: (...bound: unknown[]) => wrap(raw.bind(...bound), sql, bound),
+    });
+    tracked.set(proxy, { raw, sql, values });
+    return proxy;
+  };
+  const database = forwardProxy(env.REGISTRY, {
+    prepare: (sql: string) => wrap(env.REGISTRY.prepare(sql), sql, []),
+    batch: async (statements: D1PreparedStatement[]) => {
+      const entries = statements.map((statement) => {
+        const entry = tracked.get(statement);
+        if (!entry) throw new Error("expected prepared statement from proxy");
+        return entry;
+      });
+      const results = await env.REGISTRY.batch(entries.map((entry) => entry.raw));
+      batches.push(
+        entries.map((entry, index) => ({
+          sql: entry.sql,
+          values: entry.values,
+          rowsRead: results[index]?.meta.rows_read ?? -1,
+          results: (results[index]?.results ?? []) as Record<string, unknown>[],
+        })),
+      );
+      return results;
+    },
+  });
+  return { database, batches };
+}
+
+const BASE_USES = "(SELECT COUNT(*) FROM signing_audits sa WHERE sa.credential_id = sc.id)";
+const BASE_ELIGIBLE =
+  "sc.revoked_at IS NULL AND vc.revoked_at IS NULL AND (sc.expires_at IS NULL OR sc.expires_at > ?)";
+
+async function runBaselineCredentials(
+  filterSql: string,
+  values: unknown[],
+): Promise<{ rowsRead: number; correlatedSubqueries: number; results: Record<string, unknown>[] }> {
+  const sql = `SELECT sc.rowid AS page_cursor, sc.id, vc.enterprise_name, vc.revoked_at AS customer_revoked_at, sc.created_at, sc.expires_at, sc.max_uses, sc.revoked_at, ${BASE_USES} AS uses FROM signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id WHERE sc.rowid < ? AND (${filterSql}) ORDER BY sc.rowid DESC LIMIT ?`;
+  const [result, plan] = await env.REGISTRY.batch([
+    env.REGISTRY.prepare(sql).bind(...values),
+    env.REGISTRY.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...values),
+  ]);
+  const details = (plan?.results ?? []).map((row) =>
+    String((row as { detail?: unknown }).detail ?? ""),
+  );
+  return {
+    rowsRead: result?.meta.rows_read ?? -1,
+    correlatedSubqueries: details.filter((detail) => detail.includes("CORRELATED SCALAR SUBQUERY"))
+      .length,
+    results: (result?.results ?? []) as Record<string, unknown>[],
+  };
+}
+
+it("records rows read on rare/absent searches and avoids duplicate signing counts on status filters", async () => {
+  const count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)";
+  const pair =
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?), m(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM m WHERE j < ?)";
+  await env.REGISTRY.batch([
+    env.REGISTRY.prepare(
+      `${count} INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, verified_by, verified_at) SELECT 'hist-customer-' || i, 'History Enterprise ' || i || '.', 'Ada Example', 'hist' || i || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z' FROM n`,
+    ).bind(105),
+    env.REGISTRY.prepare(
+      `${count} INSERT INTO signing_credentials (id, customer_id, credential_digest, expires_at, max_uses, revoked_at) SELECT 'hist-credential-' || i, 'hist-customer-' || i, 'hist-digest-' || i, '2999-01-01T00:00:00.000Z', 20, NULL FROM n`,
+    ).bind(105),
+    env.REGISTRY.prepare(
+      `${pair} INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) SELECT 'hist-audit-' || i || '-' || j, 'hist-customer-' || i, 'hist-credential-' || i, 'History Enterprise ' || i || '.', 'Ada Example', 'hist' || i || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', CASE WHEN i = 1 AND j = 1 THEN 'rare-history-needle' ELSE 'hist-csr-' || i || '-' || j END, 'hist-art-' || i || '-' || j, 'chain', 'test', '2026-01-02T00:00:00.000Z' FROM n, m`,
+    ).bind(103, 2),
+    env.REGISTRY.prepare(
+      `${pair} INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) SELECT 'hist-used-audit-' || (103 + i) || '-' || j, 'hist-customer-' || (103 + i), 'hist-credential-' || (103 + i), 'History Enterprise ' || (103 + i) || '.', 'Ada Example', 'hist' || (103 + i) || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', 'hist-used-csr-' || (103 + i) || '-' || j, 'hist-used-art-' || (103 + i) || '-' || j, 'chain', 'test', '2026-01-02T00:00:00.000Z' FROM n, m`,
+    ).bind(2, 20),
+  ]);
+
+  const { database, batches } = recordRegistryBatch();
+  const fetchPage = async (query: string) => {
+    const reply = await callAdmin(`/admin${query}`, undefined, { REGISTRY: database });
+    expect(reply.status).toBe(200);
+    const html = await reply.text();
+    const batch = batches.at(-1) ?? [];
+    const [customersQuery, credentialsQuery, auditsQuery] = batch;
+    if (batch.length !== 3 || !customersQuery || !credentialsQuery || !auditsQuery)
+      throw new Error("expected 3 registry batch statements");
+    return { html, customersQuery, credentialsQuery, auditsQuery };
+  };
+
+  const rare = await fetchPage("?q=rare-history-needle");
+  expect(rare.html).toContain("rare-history-needle");
+  expect(rare.customersQuery.results).toEqual([]);
+  expect(rare.credentialsQuery.results).toEqual([]);
+  expect(rare.auditsQuery.results).toHaveLength(1);
+
+  const absent = await fetchPage("?q=absent-history-needle");
+  expect(absent.customersQuery.results).toEqual([]);
+  expect(absent.credentialsQuery.results).toEqual([]);
+  expect(absent.auditsQuery.results).toEqual([]);
+
+  const active = await fetchPage("?credential_status=active");
+  const usedUp = await fetchPage("?credential_status=used_up");
+
+  const recordedRowsRead = {
+    rare: {
+      customers: rare.customersQuery.rowsRead,
+      credentials: rare.credentialsQuery.rowsRead,
+      audits: rare.auditsQuery.rowsRead,
+    },
+    absent: {
+      customers: absent.customersQuery.rowsRead,
+      credentials: absent.credentialsQuery.rowsRead,
+      audits: absent.auditsQuery.rowsRead,
+    },
+    active: active.credentialsQuery.rowsRead,
+    used_up: usedUp.credentialsQuery.rowsRead,
+  };
+  for (const rowsRead of [
+    recordedRowsRead.rare.customers,
+    recordedRowsRead.rare.credentials,
+    recordedRowsRead.rare.audits,
+    recordedRowsRead.absent.customers,
+    recordedRowsRead.absent.credentials,
+    recordedRowsRead.absent.audits,
+    recordedRowsRead.active,
+    recordedRowsRead.used_up,
+  ]) {
+    expect(rowsRead).toBeGreaterThanOrEqual(0);
+  }
+  expect(recordedRowsRead.rare.audits).toBeGreaterThanOrEqual(247);
+  expect(recordedRowsRead.absent.audits).toBeGreaterThanOrEqual(247);
+
+  const baselineActive = await runBaselineCredentials(
+    `${BASE_ELIGIBLE} AND (sc.max_uses IS NULL OR ${BASE_USES} < sc.max_uses)`,
+    active.credentialsQuery.values,
+  );
+  const baselineUsedUp = await runBaselineCredentials(
+    `${BASE_ELIGIBLE} AND ${BASE_USES} >= sc.max_uses`,
+    usedUp.credentialsQuery.values,
+  );
+
+  expect(active.credentialsQuery.results).toEqual(baselineActive.results);
+  expect(usedUp.credentialsQuery.results).toEqual(baselineUsedUp.results);
+  expect(recordedRowsRead.active).toBeLessThan(baselineActive.rowsRead);
+  expect(recordedRowsRead.used_up).toBeLessThan(baselineUsedUp.rowsRead);
+
+  for (const [actual, baseline] of [
+    [active.credentialsQuery, baselineActive],
+    [usedUp.credentialsQuery, baselineUsedUp],
+  ] as const) {
+    const plan = await env.REGISTRY.prepare(`EXPLAIN QUERY PLAN ${actual.sql}`)
+      .bind(...actual.values)
+      .all();
+    const correlated = plan.results.filter((row) =>
+      String((row as { detail?: unknown }).detail ?? "").includes("CORRELATED SCALAR SUBQUERY"),
+    ).length;
+    expect(correlated).toBe(1);
+    expect(baseline.correlatedSubqueries).toBe(2);
+  }
+
+  // Cursor pagination and substring matching with status filters remain identical.
+  const olderActivePath = path(active.html, "Show older credentials");
+  expect(olderActivePath).toContain("credential_status=active");
+  const activePage2 = await fetchPage(olderActivePath.slice("/admin".length));
+  const baselineActivePage2 = await runBaselineCredentials(
+    `${BASE_ELIGIBLE} AND (sc.max_uses IS NULL OR ${BASE_USES} < sc.max_uses)`,
+    activePage2.credentialsQuery.values,
+  );
+  expect(activePage2.credentialsQuery.results).toEqual(baselineActivePage2.results);
+  expect(activePage2.credentialsQuery.rowsRead).toBeLessThan(baselineActivePage2.rowsRead);
+  expect(path(activePage2.html, "Show older credentials")).toBe("");
+
+  const searchPredicate =
+    "(instr(lower(sc.id), lower(?)) > 0 OR instr(lower(vc.enterprise_name), lower(?)) > 0)";
+  const activeSearch = await fetchPage("?q=HIST-CREDENTIAL-10&credential_status=active");
+  const baselineActiveSearch = await runBaselineCredentials(
+    `${searchPredicate} AND ${BASE_ELIGIBLE} AND (sc.max_uses IS NULL OR ${BASE_USES} < sc.max_uses)`,
+    activeSearch.credentialsQuery.values,
+  );
+  expect(activeSearch.credentialsQuery.results).toEqual(baselineActiveSearch.results);
+  expect(activeSearch.credentialsQuery.rowsRead).toBeLessThan(baselineActiveSearch.rowsRead);
+
+  const usedUpSearch = await fetchPage("?q=HIST-CREDENTIAL-10&credential_status=used_up");
+  const baselineUsedUpSearch = await runBaselineCredentials(
+    `${searchPredicate} AND ${BASE_ELIGIBLE} AND ${BASE_USES} >= sc.max_uses`,
+    usedUpSearch.credentialsQuery.values,
+  );
+  expect(usedUpSearch.credentialsQuery.results).toEqual(baselineUsedUpSearch.results);
+  expect(usedUpSearch.credentialsQuery.rowsRead).toBeLessThan(baselineUsedUpSearch.rowsRead);
 });

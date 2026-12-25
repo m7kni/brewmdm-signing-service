@@ -45,16 +45,30 @@ export type Condition = { sql: string; values: string[] };
 /** A query for one page, newest first. It reads one row more, to learn whether a next page exists. */
 export function pageStatement(
   database: D1Database,
-  query: { columns: string; from: string; rowid: string; where?: Condition[] },
+  query: {
+    columns: string;
+    from: string;
+    rowid: string;
+    where?: Condition[];
+    after?: Condition[];
+  },
   cursor: number,
 ): D1PreparedStatement {
   const where = query.where ?? [];
+  const after = query.after ?? [];
   const restrictions = where.map(({ sql }) => ` AND (${sql})`).join("");
+  const innerSql = `SELECT ${query.rowid} AS page_cursor, ${query.columns} FROM ${query.from} WHERE ${query.rowid} < ?${restrictions} ORDER BY ${query.rowid} DESC`;
+  const innerValues = [cursor, ...where.flatMap(({ values }) => values)];
+  if (after.length === 0) {
+    return database.prepare(`${innerSql} LIMIT ?`).bind(...innerValues, PAGE_SIZE + 1);
+  }
+  // LIMIT -1 keeps SQLite from flattening the CTE so projected subqueries run once per candidate.
+  const postRestrictions = after.map(({ sql }) => `(${sql})`).join(" AND ");
   return database
     .prepare(
-      `SELECT ${query.rowid} AS page_cursor, ${query.columns} FROM ${query.from} WHERE ${query.rowid} < ?${restrictions} ORDER BY ${query.rowid} DESC LIMIT ?`,
+      `WITH candidates AS (${innerSql} LIMIT -1) SELECT * FROM candidates WHERE ${postRestrictions} ORDER BY page_cursor DESC LIMIT ?`,
     )
-    .bind(cursor, ...where.flatMap(({ values }) => values), PAGE_SIZE + 1);
+    .bind(...innerValues, ...after.flatMap(({ values }) => values), PAGE_SIZE + 1);
 }
 
 /** Turn the rows of a `pageStatement` into a page. */
