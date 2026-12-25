@@ -244,11 +244,13 @@ function table(
   columns: string[],
   rows: string[],
   filtered: boolean,
+  cue = "",
 ): string {
   const body = rows.length
     ? rows.join("")
     : `<tr><td colspan="${columns.length}">${filtered ? "No matching records." : "None yet."}</td></tr>`;
-  return `<h3 id="${id}" tabindex="-1">${title}</h3><div class="scroll" role="region" aria-labelledby="${id}" tabindex="0"><table aria-labelledby="${id}"><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  const cueLine = cue ? `<p class="table-cue">${cue}</p>` : "";
+  return `<h3 id="${id}" tabindex="-1">${title}</h3>${cueLine}<div class="scroll" role="region" aria-labelledby="${id}" tabindex="0"><table aria-labelledby="${id}"><thead><tr>${columns.map((column) => `<th scope="col">${column}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 /** Buttons that move one table to its newest, previous or next older page and leave the others. */
@@ -266,19 +268,80 @@ function pager(name: RegistryTable, next: string | null, view: URLSearchParams):
   return back + (next === null ? "" : button(`Show older ${name}`, [...trail, next]));
 }
 
+function tableCue(count: number, more: boolean, filtered: boolean): string {
+  if (filtered) {
+    if (count === 0) return "No matches in loaded rows";
+    const matchWord = count === 1 ? "match" : "matches";
+    return `${count} ${matchWord} in loaded rows${more ? " (more available)" : ""}`;
+  }
+  return `${count} shown in loaded rows, not filtered${more ? " (more available)" : ""}`;
+}
+
+function registryAttributes(
+  { customers, credentials, audits }: Registry,
+  { search, customerStatus, credentialStatus }: View,
+): string {
+  const attributes: [string, string][] = [
+    ["data-customers", String(customers.items.length)],
+    ["data-credentials", String(credentials.items.length)],
+    ["data-audits", String(audits.items.length)],
+    ["data-customers-more", String(customers.next_cursor !== null)],
+    ["data-credentials-more", String(credentials.next_cursor !== null)],
+    ["data-audits-more", String(audits.next_cursor !== null)],
+    ["data-customers-filtered", String(Boolean(search || customerStatus))],
+    ["data-credentials-filtered", String(Boolean(search || credentialStatus))],
+    ["data-audits-filtered", String(Boolean(search))],
+  ];
+  return attributes.map(([name, value]) => `${name}="${value}"`).join(" ");
+}
+
 function registryTables(
   { customers, credentials, audits }: Registry,
   view: URLSearchParams,
   { search, customerStatus, credentialStatus: wanted }: View,
   now: string,
 ): string {
+  const customersFiltered = Boolean(search || customerStatus);
+  const credentialsFiltered = Boolean(search || wanted);
+  const auditsFiltered = Boolean(search);
+  const anyFilter = customersFiltered || credentialsFiltered || auditsFiltered;
+  const cues = anyFilter
+    ? [
+        {
+          id: "customers-title",
+          title: "Customers",
+          text: tableCue(customers.items.length, customers.next_cursor !== null, customersFiltered),
+        },
+        {
+          id: "credentials-title",
+          title: "Credentials",
+          text: tableCue(
+            credentials.items.length,
+            credentials.next_cursor !== null,
+            credentialsFiltered,
+          ),
+        },
+        {
+          id: "audits-title",
+          title: "Signing audits",
+          text: tableCue(audits.items.length, audits.next_cursor !== null, auditsFiltered),
+        },
+      ]
+    : [];
+  const cueNav = anyFilter
+    ? `<nav class="match-cues" aria-label="Loaded row matches">${cues
+        .map((cue) => `<span><a href="#${cue.id}">${cue.title}</a>: ${cue.text}</span>`)
+        .join(" ")}</nav>`
+    : "";
   return [
+    cueNav,
     table(
       "customers-title",
       "Customers",
       ["Enterprise", "Contact", "Category", "Notes", "Verified", "Status", "Actions"],
       customers.items.map(customerRow),
-      Boolean(search || customerStatus),
+      customersFiltered,
+      cues[0]?.text ?? "",
     ),
     pager("customers", customers.next_cursor, view),
     table(
@@ -286,7 +349,8 @@ function registryTables(
       "Credentials",
       ["Credential", "Customer", "Issued", "Expires", "Uses", "Status", "Actions"],
       credentials.items.map((credential) => credentialRow(credential, now)),
-      Boolean(search || wanted),
+      credentialsFiltered,
+      cues[1]?.text ?? "",
     ),
     pager("credentials", credentials.next_cursor, view),
     table(
@@ -294,7 +358,8 @@ function registryTables(
       "Signing audits",
       ["Signed", "Customer", "Verified by", "Credential", "Request SHA-256", "Signed file SHA-256"],
       audits.items.map(auditRow),
-      Boolean(search),
+      auditsFiltered,
+      cues[2]?.text ?? "",
     ),
     pager("audits", audits.next_cursor, view),
   ].join("");
@@ -302,9 +367,19 @@ function registryTables(
 
 const STYLE = `*{box-sizing:border-box}
 body{font-family:system-ui,sans-serif;max-width:80rem;margin:2rem auto;padding:0 1rem;overflow-wrap:anywhere}
-section,main>form{margin-block:2rem}
+section,main>details,main>form{margin-block:2rem}
+.jump{margin-block:1rem}
+details>summary{cursor:pointer;font-size:1.5rem;font-weight:700}
+details>summary h2{display:inline;font:inherit;margin:0}
+details>form{margin-top:1rem}
 label{display:block;margin-top:.75rem}
 input,select,textarea{display:block;font:inherit;margin-top:.25rem;padding:.5rem;width:100%;max-width:30rem}
+#filter{display:flex;flex-wrap:wrap;gap:.75rem;align-items:end}
+#filter .field{flex:1 1 12rem;min-width:0}
+#filter input,#filter select{max-width:none}
+#filter [role=alert]{flex-basis:100%;margin:0}
+.match-cues{display:flex;flex-wrap:wrap;gap:.5rem 1rem;margin-block:.75rem}
+.table-cue{margin-top:.25rem}
 button{font:inherit;margin-top:.75rem;padding:.5rem 1rem}
 button[aria-disabled=true],body:has(#filter[aria-busy=true]) button[data-action=page]{cursor:progress;opacity:.6}
 .scroll{overflow-x:auto}
@@ -369,10 +444,11 @@ export function adminPage(
   service: { certificate: CertificateHealth; backups: boolean },
 ): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BrewMDM vendor signing</title><style>${STYLE}</style></head><body><main><h1>Vendor signing registry</h1>
+<p class="jump"><a href="#registry-heading">Jump to registry and search</a></p>
 ${serviceSection(service)}
 <section id="new-credentials-section" aria-labelledby="new-credentials-title"><h2 id="new-credentials-title">New credentials</h2><p>A new credential is shown here once, until you dismiss it. Store it before you dismiss it or leave this page.</p><div id="new-credentials"></div></section>
 <template id="credential-card"><article><h3 tabindex="-1"></h3><code></code><button type="button" data-action="copy">Copy credential</button> <button type="button" data-action="dismiss">Dismiss</button><p role="status"></p></article></template>
-<form id="customer"><h2>Verify customer</h2>
+<details><summary><h2>Verify customer</h2></summary><form id="customer">
 <label for="enterprise_name">Enterprise name</label><input id="enterprise_name" name="enterprise_name" maxlength="512" required>
 <label for="contact_name">Named contact</label><input id="contact_name" name="contact_name" maxlength="512" required>
 <label for="contact_email">Contact email</label><input id="contact_email" name="contact_email" type="email" maxlength="512" required>
@@ -383,15 +459,15 @@ ${serviceSection(service)}
     .join("")}</select>
 <label for="verification_notes">Verification notes (optional)</label><textarea id="verification_notes" name="verification_notes" maxlength="2000"></textarea>
 <label for="verified_by">Verified by</label><input id="verified_by" name="verified_by" maxlength="512" required>
-<button type="submit" data-busy="Saving...">Save verification</button><p role="alert"></p></form>
+<button type="submit" data-busy="Saving...">Save verification</button><p role="alert"></p></form></details>
 <section aria-labelledby="registry-heading"><h2 id="registry-heading" tabindex="-1">Registry</h2><p id="notice" role="status"></p>
 <form id="filter" method="get" action="/admin">
-<label for="q">Search the registry</label><input id="q" name="q" type="search" maxlength="512" value="${escapeXml(view.search)}">
-${statusFilter("customer_status", "Customer status", CUSTOMER_STATUSES, view.customerStatus)}
-${statusFilter("credential_status", "Credential status", CREDENTIAL_STATUSES, view.credentialStatus)}
+<div class="field"><label for="q">Search the registry</label><input id="q" name="q" type="search" maxlength="512" value="${escapeXml(view.search)}"></div>
+<div class="field">${statusFilter("customer_status", "Customer status", CUSTOMER_STATUSES, view.customerStatus)}</div>
+<div class="field">${statusFilter("credential_status", "Credential status", CREDENTIAL_STATUSES, view.credentialStatus)}</div>
 <button type="submit" data-busy="Searching...">Search</button> <a href="/admin" data-action="clear">Clear filters</a><p role="alert"></p></form>
 <form id="refresh"><button type="submit" data-busy="Refreshing...">Refresh records</button> <a href="/admin/api/export" download="vendor-signing-registry.json">Export JSON</a><p role="alert"></p></form>
-<div id="registry">${registryTables(registry, query, view, now)}</div></section>
+<div id="registry" ${registryAttributes(registry, view)}>${registryTables(registry, query, view, now)}</div></section>
 <dialog id="issue-dialog" aria-labelledby="issue-title"><form id="issue"><h2 id="issue-title">Issue a credential for <span data-name></span></h2>
 <label for="expires_in_days">Days until it expires (1 to 365)</label><input id="expires_in_days" name="expires_in_days" type="number" min="1" max="365" value="365" required>
 <label for="max_uses">Maximum signings, 1 to 1000 (optional)</label><input id="max_uses" name="max_uses" type="number" min="1" max="1000">

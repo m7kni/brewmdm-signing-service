@@ -122,18 +122,75 @@ export function adminClient(guard: typeof submitOnce): void {
   let newestRefresh = 0;
   // The filters and pages on show. Every refresh asks for the same ones, and the address names them.
   let view = `${page.location.pathname}${page.location.search}`;
-  const refresh = async (): Promise<void> => {
+  let pendingAction: "filter" | "clear" | "refresh" = "refresh";
+  const statusMessage = (
+    action: "filter" | "clear" | "refresh",
+    records: PageElement,
+  ): string => {
+    const prefix =
+      action === "clear"
+        ? "Filters cleared."
+        : action === "filter"
+          ? "Filters applied."
+          : "Records refreshed.";
+    const counts = records.dataset;
+    if (
+      counts.customers === undefined ||
+      counts.credentials === undefined ||
+      counts.audits === undefined
+    ) {
+      return prefix;
+    }
+    const tables = [
+      {
+        label: "Customers",
+        count: Number(counts.customers),
+        more: counts.customersMore === "true",
+        filtered: counts.customersFiltered === "true",
+      },
+      {
+        label: "Credentials",
+        count: Number(counts.credentials),
+        more: counts.credentialsMore === "true",
+        filtered: counts.credentialsFiltered === "true",
+      },
+      {
+        label: "Signing audits",
+        count: Number(counts.audits),
+        more: counts.auditsMore === "true",
+        filtered: counts.auditsFiltered === "true",
+      },
+    ];
+    const anyFiltered = tables.some((table) => table.filtered);
+    if (anyFiltered && tables.every((table) => table.filtered && table.count === 0)) {
+      return `${prefix} No matching records in loaded rows.`;
+    }
+    const parts = tables.map((table) => {
+      if (table.filtered) {
+        if (table.count === 0) return `${table.label}: no matches`;
+        const matchWord = table.count === 1 ? "match" : "matches";
+        return `${table.label}: ${table.count} ${matchWord}${table.more ? " (more available)" : ""}`;
+      }
+      if (anyFiltered) {
+        return `${table.label}: ${table.count} shown, not filtered${table.more ? " (more available)" : ""}`;
+      }
+      return `${table.label}: ${table.count} shown${table.more ? " (more available)" : ""}`;
+    });
+    return `${prefix} Loaded rows: ${parts.join("; ")}.`;
+  };
+  const refresh = async (): Promise<PageElement | null> => {
     newestRefresh += 1;
     const current = newestRefresh;
     const asked = view;
     const parsed = new page.DOMParser().parseFromString(await request(asked), "text/html");
     const records = parsed.querySelector("#registry");
     if (!records) throw new Error("The records could not be read. Try again.");
-    if (current !== newestRefresh) return;
+    if (current !== newestRefresh) return null;
     // Clear filters can change the view while the form is busy, which skips its own request.
     if (asked !== view) return refresh();
     registry.replaceChildren(...records.childNodes);
     page.history.replaceState(null, "", view);
+    return records;
   };
   // Saving a customer clears the filters outside the filter form, until its refresh ends.
   let clearing = false;
@@ -191,23 +248,36 @@ export function adminClient(guard: typeof submitOnce): void {
 
   refreshForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    void guard(refreshForm, refresh);
+    void guard(refreshForm, async () => {
+      notice.textContent = "";
+      pendingAction = "refresh";
+      const committed = await refresh();
+      if (committed) notice.textContent = statusMessage(pendingAction, committed);
+    });
   });
 
   filterForm.addEventListener("submit", (event) => {
     event.preventDefault();
     void guard(filterForm, async () => {
+      notice.textContent = "";
+      pendingAction = "filter";
       const chosen = [...new page.FormData(filterForm)].filter(([, value]) => value !== "");
       const query = new URLSearchParams(Object.fromEntries(chosen)).toString();
       view = query ? `/admin?${query}` : "/admin";
-      await refresh();
+      const committed = await refresh();
+      if (committed) notice.textContent = statusMessage(pendingAction, committed);
     });
   });
   // A link, so that it works without scripts; followed here it would drop a shown credential.
   find('[data-action="clear"]', filterForm).addEventListener("click", (event) => {
     event.preventDefault();
     clearFilters();
-    void guard(filterForm, refresh);
+    pendingAction = "clear";
+    void guard(filterForm, async () => {
+      notice.textContent = "";
+      const committed = await refresh();
+      if (committed) notice.textContent = statusMessage(pendingAction, committed);
+    });
   });
 
   customerForm.addEventListener("submit", (event) => {
