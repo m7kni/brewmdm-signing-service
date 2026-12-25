@@ -1,5 +1,5 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": ["tools/production-config.mjs"],
-  "ignoreDependencies": ["@biomejs/biome", "wrangler"]
+  "ignoreDependencies": ["@biomejs/biome"]
 }
