@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { backupRegistry } from "../worker/index";
 import { callAdmin, signInAdmin } from "./admin-session";
+import { forwardProxy } from "./d1-proxy";
 
 // Several export batches of audits, three listing pages of customers and exactly one of credentials.
 const CUSTOMERS = 205;
@@ -45,30 +46,20 @@ async function listing(path: string): Promise<Listing> {
 function recorded(): { database: D1Database; sizes: number[] } {
   const sizes: number[] = [];
   const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
-    new Proxy(statement, {
-      get(target, property) {
-        if (property === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
-        if (property === "all")
-          return async () => {
-            const result = await target.all();
-            sizes.push(result.results.length);
-            return result;
-          };
-        const value = Reflect.get(target, property);
-        return typeof value === "function" ? value.bind(target) : value;
+    forwardProxy(statement, {
+      bind: (...values: unknown[]) => wrap(statement.bind(...values)),
+      all: async () => {
+        const result = await statement.all();
+        sizes.push(result.results.length);
+        return result;
       },
     });
-  const database = new Proxy(env.REGISTRY, {
-    get(target, property) {
-      if (property === "prepare") return (query: string) => wrap(target.prepare(query));
-      if (property === "batch")
-        return async (statements: D1PreparedStatement[]) => {
-          const results = await target.batch(statements);
-          sizes.push(...results.map((result) => result.results.length));
-          return results;
-        };
-      const value = Reflect.get(target, property);
-      return typeof value === "function" ? value.bind(target) : value;
+  const database = forwardProxy(env.REGISTRY, {
+    prepare: (query: string) => wrap(env.REGISTRY.prepare(query)),
+    batch: async (statements: D1PreparedStatement[]) => {
+      const results = await env.REGISTRY.batch(statements);
+      sizes.push(...results.map((result) => result.results.length));
+      return results;
     },
   });
   return { database, sizes };

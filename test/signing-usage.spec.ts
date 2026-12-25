@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { handleSigningRequest } from "../worker/index";
 import { callAdmin, signInAdmin } from "./admin-session";
+import { forwardProxy } from "./d1-proxy";
 
 beforeAll(signInAdmin);
 
@@ -37,15 +38,10 @@ async function recordSigning(credential: string, signedAt: string): Promise<void
  */
 async function sign(bearer: string): Promise<{ status: number; queries: string[] }> {
   const queries: string[] = [];
-  const database = new Proxy(env.REGISTRY, {
-    get(target, property) {
-      if (property === "prepare")
-        return (query: string) => {
-          queries.push(query);
-          return target.prepare(query);
-        };
-      const value = Reflect.get(target, property);
-      return typeof value === "function" ? value.bind(target) : value;
+  const database = forwardProxy(env.REGISTRY, {
+    prepare: (query: string) => {
+      queries.push(query);
+      return env.REGISTRY.prepare(query);
     },
   });
   const reply = await handleSigningRequest(
