@@ -145,9 +145,7 @@ it("shows per-table loaded-row match cues only when a search or filter is active
   expect(byDigest).toContain(
     '<a href="#credentials-title">Credentials</a>: No matches in loaded rows',
   );
-  expect(byDigest).toContain(
-    '<a href="#audits-title">Signing audits</a>: 1 match in loaded rows',
-  );
+  expect(byDigest).toContain('<a href="#audits-title">Signing audits</a>: 1 match in loaded rows');
   expect(byDigest).toContain('<p class="table-cue">1 match in loaded rows</p>');
 
   const pagedSearch = await page("?q=Enterprise");

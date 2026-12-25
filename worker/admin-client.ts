@@ -123,10 +123,7 @@ export function adminClient(guard: typeof submitOnce): void {
   // The filters and pages on show. Every refresh asks for the same ones, and the address names them.
   let view = `${page.location.pathname}${page.location.search}`;
   let pendingAction: "filter" | "clear" | "refresh" = "refresh";
-  const statusMessage = (
-    action: "filter" | "clear" | "refresh",
-    records: PageElement,
-  ): string => {
+  const statusMessage = (action: "filter" | "clear" | "refresh", records: PageElement): string => {
     const prefix =
       action === "clear"
         ? "Filters cleared."
