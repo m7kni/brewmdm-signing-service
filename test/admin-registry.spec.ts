@@ -131,6 +131,34 @@ it("sets Revoke apart by shape as well as colour and hides the empty credential 
   expect(html).toContain('<section id="new-credentials-section"');
 });
 
+it("shows per-table loaded-row match cues only when a search or filter is active", async () => {
+  const unfiltered = await page();
+  expect(unfiltered).not.toContain('class="match-cues"');
+  expect(unfiltered).not.toContain('class="table-cue"');
+  expect(unfiltered).toContain('data-customers="100"');
+  expect(unfiltered).toContain('data-customers-more="true"');
+  expect(unfiltered).toContain('data-customers-filtered="false"');
+
+  const byDigest = await page("?q=signed-five");
+  expect(byDigest).toContain('class="match-cues"');
+  expect(byDigest).toContain('<a href="#customers-title">Customers</a>: No matches in loaded rows');
+  expect(byDigest).toContain(
+    '<a href="#credentials-title">Credentials</a>: No matches in loaded rows',
+  );
+  expect(byDigest).toContain('<a href="#audits-title">Signing audits</a>: 1 match in loaded rows');
+  expect(byDigest).toContain('<p class="table-cue">1 match in loaded rows</p>');
+
+  const pagedSearch = await page("?q=Enterprise");
+  expect(pagedSearch).toContain(
+    '<p class="table-cue">100 matches in loaded rows (more available)</p>',
+  );
+
+  const statusOnly = await page("?customer_status=revoked");
+  expect(statusOnly).toContain('<p class="table-cue">1 match in loaded rows</p>');
+  expect(statusOnly).toContain('<p class="table-cue">5 shown in loaded rows, not filtered</p>');
+  expect(statusOnly).toContain('<p class="table-cue">1 shown in loaded rows, not filtered</p>');
+});
+
 type FakeElement = ReturnType<typeof fakeProperties> & {
   querySelector(selector: string): FakeElement;
 };
@@ -153,7 +181,20 @@ function fakeProperties(name: string, focused: string[]) {
     replaceChildren: () => {},
     focus: () => void focused.push(name),
     reset: () => {},
+    showModal: () => {},
+    close: () => {},
   };
+}
+
+function registryDataset(html: string): Record<string, string> {
+  const tag = /<div id="registry"([^>]*)>/.exec(html)?.[1] ?? "";
+  const dataset: Record<string, string> = {};
+  for (const [, rawName, value] of tag.matchAll(/\bdata-([a-z-]+)="([^"]*)"/g)) {
+    if (!rawName || value === undefined) continue;
+    const key = rawName.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+    dataset[key] = value;
+  }
+  return dataset;
 }
 
 /** Just enough of a browser page for `adminClient`: every selector finds an element. */
@@ -170,7 +211,7 @@ function fakeElement(name: string, focused: string[]): FakeElement {
 }
 
 describe("the page's script", () => {
-  function load(search: string) {
+  function load(search: string, reply?: (url: string) => Promise<Response> | Response) {
     const focused: string[] = [];
     const fetched: string[] = [];
     const addresses: string[] = [];
@@ -183,13 +224,15 @@ describe("the page's script", () => {
     vi.stubGlobal("addEventListener", () => {});
     vi.stubGlobal("fetch", async (url: string) => {
       fetched.push(url);
-      return new Response("<html></html>");
+      return reply ? reply(url) : new Response("<html></html>");
     });
     vi.stubGlobal(
       "DOMParser",
       class {
-        parseFromString() {
-          return fakeElement("parsed", focused);
+        parseFromString(text: string) {
+          const parsed = fakeElement("parsed", focused);
+          parsed.querySelector("#registry").dataset = registryDataset(text);
+          return parsed;
         }
       },
     );
@@ -308,5 +351,182 @@ describe("the page's script", () => {
     answer(new Response("<html></html>"));
     await vi.waitFor(() => expect(fetched).toEqual(["/admin?q=Ada+Ltd", "/admin"]));
     await vi.waitFor(() => expect(filter.getAttribute("aria-busy")).toBeNull());
+  });
+
+  function registryReply(
+    counts: { customers: number; credentials: number; audits: number },
+    options: {
+      more?: { customers?: boolean; credentials?: boolean; audits?: boolean };
+      filtered?: { customers?: boolean; credentials?: boolean; audits?: boolean };
+    } = {},
+  ): string {
+    const more = options.more ?? {};
+    const filtered = options.filtered ?? {};
+    return `<div id="registry" data-customers="${counts.customers}" data-credentials="${counts.credentials}" data-audits="${counts.audits}" data-customers-more="${Boolean(more.customers)}" data-credentials-more="${Boolean(more.credentials)}" data-audits-more="${Boolean(more.audits)}" data-customers-filtered="${Boolean(filtered.customers)}" data-credentials-filtered="${Boolean(filtered.credentials)}" data-audits-filtered="${Boolean(filtered.audits)}"></div>`;
+  }
+
+  it("announces search, zero-result search, clear and refresh outcomes in #notice without moving focus", async () => {
+    const replies = new Map<string, string>([
+      [
+        "/admin?q=Enterprise",
+        registryReply(
+          { customers: 100, credentials: 5, audits: 1 },
+          {
+            more: { customers: true },
+            filtered: { customers: true, credentials: true, audits: true },
+          },
+        ),
+      ],
+      [
+        "/admin?q=missing",
+        registryReply(
+          { customers: 0, credentials: 0, audits: 0 },
+          { filtered: { customers: true, credentials: true, audits: true } },
+        ),
+      ],
+      [
+        "/admin",
+        registryReply({ customers: 100, credentials: 5, audits: 1 }, { more: { customers: true } }),
+      ],
+    ]);
+    let holdRefresh = false;
+    let answerRefresh = (_reply: Response): void => {};
+    const { document, focused, fire, shows } = load("", (url) => {
+      if (holdRefresh) {
+        return new Promise<Response>((resolve) => {
+          answerRefresh = resolve;
+        });
+      }
+      return new Response(replies.get(url) ?? "");
+    });
+    const notice = document.querySelector("#notice");
+    const filter = document.querySelector("#filter");
+    const clear = filter.querySelector('[data-action="clear"]');
+
+    filter.entries = [["q", "Enterprise"]];
+    fire("#filter", "submit");
+    await shows("/admin?q=Enterprise");
+    await vi.waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Filters applied. Loaded rows: Customers: 100 matches (more available); Credentials: 5 matches; Signing audits: 1 match.",
+      ),
+    );
+    expect(focused).toEqual([]);
+
+    filter.entries = [["q", "missing"]];
+    fire("#filter", "submit");
+    await shows("/admin?q=missing");
+    await vi.waitFor(() =>
+      expect(notice.textContent).toBe("Filters applied. No matching records in loaded rows."),
+    );
+    expect(focused).toEqual([]);
+
+    clear.listeners.get("click")?.({ preventDefault() {} });
+    await shows("/admin");
+    await vi.waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Filters cleared. Loaded rows: Customers: 100 shown (more available); Credentials: 5 shown; Signing audits: 1 shown.",
+      ),
+    );
+    expect(focused).toEqual([]);
+
+    holdRefresh = true;
+    fire("#refresh", "submit");
+    expect(notice.textContent).toBe("");
+    answerRefresh(new Response(replies.get("/admin")));
+    await vi.waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Records refreshed. Loaded rows: Customers: 100 shown (more available); Credentials: 5 shown; Signing audits: 1 shown.",
+      ),
+    );
+    expect(focused).toEqual([]);
+  });
+
+  it("announces Filters cleared when Clear filters overtakes an in-flight search, and clears #notice on error", async () => {
+    let fail = false;
+    let answerSearch = (_reply: Response): void => {};
+    const search = new Promise<Response>((resolve) => {
+      answerSearch = resolve;
+    });
+    const { document, focused, fire } = load("", (url) => {
+      if (fail) return Promise.reject(new Error("network down"));
+      return url === "/admin"
+        ? Promise.resolve(
+            new Response(
+              registryReply(
+                { customers: 100, credentials: 5, audits: 1 },
+                { more: { customers: true } },
+              ),
+            ),
+          )
+        : search;
+    });
+    const notice = document.querySelector("#notice");
+    const filter = document.querySelector("#filter");
+    const refresh = document.querySelector("#refresh");
+    filter.entries = [["q", "Ada Ltd"]];
+    fire("#filter", "submit");
+    filter.querySelector('[data-action="clear"]').listeners.get("click")?.({ preventDefault() {} });
+    answerSearch(
+      new Response(
+        registryReply(
+          { customers: 1, credentials: 1, audits: 0 },
+          { filtered: { customers: true, credentials: true, audits: true } },
+        ),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Filters cleared. Loaded rows: Customers: 100 shown (more available); Credentials: 5 shown; Signing audits: 1 shown.",
+      ),
+    );
+    expect(focused).toEqual([]);
+
+    fail = true;
+    fire("#refresh", "submit");
+    await vi.waitFor(() =>
+      expect(refresh.querySelector('[role="alert"]').textContent).toContain(
+        "No answer from the service",
+      ),
+    );
+    expect(notice.textContent).toBe("");
+    expect(focused).toEqual([]);
+  });
+
+  it("keeps paging focus, customer saved notice and revoke notice unchanged", async () => {
+    const { document, focused, fire, shows } = load("?q=ada", (url) =>
+      Promise.resolve(
+        new Response(
+          url.startsWith("/admin/api/")
+            ? "{}"
+            : registryReply({ customers: 1, credentials: 1, audits: 0 }),
+        ),
+      ),
+    );
+    const notice = document.querySelector("#notice");
+    const revoke = document.querySelector("#revoke");
+    revoke.dataset.path = "/admin/api/customers/1/revoke";
+    revoke.dataset.target = "customer Ada Ltd";
+
+    fire("#refresh", "submit");
+    await vi.waitFor(() =>
+      expect(notice.textContent).toBe(
+        "Records refreshed. Loaded rows: Customers: 1 shown; Credentials: 1 shown; Signing audits: 0 shown.",
+      ),
+    );
+    const beforePaging = notice.textContent;
+    fire("#registry", "click", {
+      closest: () => ({ dataset: { action: "page", table: "credentials", path: "/admin?q=ada" } }),
+    });
+    await shows("/admin?q=ada");
+    await vi.waitFor(() => expect(focused).toEqual(["#credentials-title"]));
+    expect(notice.textContent).toBe(beforePaging);
+
+    fire("#customer", "submit");
+    await vi.waitFor(() => expect(notice.textContent).toBe("Customer saved."));
+
+    fire("#revoke", "submit");
+    await vi.waitFor(() => expect(notice.textContent).toBe("Revoked: customer Ada Ltd."));
+    expect(focused.at(-1)).toBe("#registry-heading");
   });
 });

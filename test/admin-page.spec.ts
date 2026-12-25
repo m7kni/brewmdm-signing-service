@@ -188,6 +188,27 @@ it("keeps new credentials outside the records that a refresh replaces", async ()
   expect(await elements(html, "#registry table")).toHaveLength(3);
 });
 
+it("lets operators reach the registry and search without passing the customer form and exposes row counts", async () => {
+  const html = await page();
+  const jumpIndex = html.indexOf('href="#registry-heading"');
+  const customerIndex = html.indexOf('<form id="customer">');
+  expect(jumpIndex).toBeGreaterThan(-1);
+  expect(customerIndex).toBeGreaterThan(jumpIndex);
+
+  const [details] = await elements(html, "details");
+  expect(details).toBeDefined();
+  expect(details?.open).toBeUndefined();
+  expect(await elements(html, "details form#customer")).toHaveLength(1);
+
+  const [registry] = await elements(html, "#registry");
+  expect(Number(registry?.["data-customers"])).toBeGreaterThan(0);
+  expect(Number(registry?.["data-credentials"])).toBeGreaterThan(0);
+  expect(Number(registry?.["data-audits"])).toBeGreaterThan(0);
+  expect(registry?.["data-customers-filtered"]).toBe("false");
+  expect(registry?.["data-credentials-filtered"]).toBe("false");
+  expect(registry?.["data-audits-filtered"]).toBe("false");
+});
+
 /** The parts of a form that `submitOnce` touches. */
 function fakeForm() {
   const attributes = new Map<string, string>();
