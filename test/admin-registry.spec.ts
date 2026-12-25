@@ -603,19 +603,23 @@ it("records rows read on rare/absent searches and avoids duplicate signing count
   const count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)";
   const pair =
     "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?), m(j) AS (SELECT 1 UNION ALL SELECT j + 1 FROM m WHERE j < ?)";
+  const activeCount = 253;
+  const usedUpCount = 2;
+  const totalHistoryCredentials = activeCount + usedUpCount;
+  const totalHistoryAudits = activeCount * 2 + usedUpCount * 20;
   await env.REGISTRY.batch([
     env.REGISTRY.prepare(
       `${count} INSERT INTO verified_customers (id, enterprise_name, contact_name, contact_email, verified_by, verified_at) SELECT 'hist-customer-' || i, 'History Enterprise ' || i || '.', 'Ada Example', 'hist' || i || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z' FROM n`,
-    ).bind(105),
+    ).bind(totalHistoryCredentials),
     env.REGISTRY.prepare(
       `${count} INSERT INTO signing_credentials (id, customer_id, credential_digest, expires_at, max_uses, revoked_at) SELECT 'hist-credential-' || i, 'hist-customer-' || i, 'hist-digest-' || i, '2999-01-01T00:00:00.000Z', 20, NULL FROM n`,
-    ).bind(105),
+    ).bind(totalHistoryCredentials),
     env.REGISTRY.prepare(
       `${pair} INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) SELECT 'hist-audit-' || i || '-' || j, 'hist-customer-' || i, 'hist-credential-' || i, 'History Enterprise ' || i || '.', 'Ada Example', 'hist' || i || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', CASE WHEN i = 1 AND j = 1 THEN 'rare-history-needle' ELSE 'hist-csr-' || i || '-' || j END, 'hist-art-' || i || '-' || j, 'chain', 'test', '2026-01-02T00:00:00.000Z' FROM n, m`,
-    ).bind(103, 2),
+    ).bind(activeCount, 2),
     env.REGISTRY.prepare(
-      `${pair} INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) SELECT 'hist-used-audit-' || (103 + i) || '-' || j, 'hist-customer-' || (103 + i), 'hist-credential-' || (103 + i), 'History Enterprise ' || (103 + i) || '.', 'Ada Example', 'hist' || (103 + i) || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', 'hist-used-csr-' || (103 + i) || '-' || j, 'hist-used-art-' || (103 + i) || '-' || j, 'chain', 'test', '2026-01-02T00:00:00.000Z' FROM n, m`,
-    ).bind(2, 20),
+      `${pair} INSERT INTO signing_audits (id, customer_id, credential_id, enterprise_name, contact_name, contact_email, verified_by, verified_at, csr_sha256, artifact_sha256, chain_fingerprint, chain_version, signed_at) SELECT 'hist-used-audit-' || (${activeCount} + i) || '-' || j, 'hist-customer-' || (${activeCount} + i), 'hist-credential-' || (${activeCount} + i), 'History Enterprise ' || (${activeCount} + i) || '.', 'Ada Example', 'hist' || (${activeCount} + i) || '@example.test', 'fixture-verifier', '2026-01-01T00:00:00.000Z', 'hist-used-csr-' || (${activeCount} + i) || '-' || j, 'hist-used-art-' || (${activeCount} + i) || '-' || j, 'chain', 'test', '2026-01-02T00:00:00.000Z' FROM n, m`,
+    ).bind(usedUpCount, 20),
   ]);
 
   const { database, batches } = recordRegistryBatch();
@@ -670,8 +674,8 @@ it("records rows read on rare/absent searches and avoids duplicate signing count
   ]) {
     expect(rowsRead).toBeGreaterThanOrEqual(0);
   }
-  expect(recordedRowsRead.rare.audits).toBeGreaterThanOrEqual(247);
-  expect(recordedRowsRead.absent.audits).toBeGreaterThanOrEqual(247);
+  expect(recordedRowsRead.rare.audits).toBeGreaterThanOrEqual(totalHistoryAudits + 1);
+  expect(recordedRowsRead.absent.audits).toBeGreaterThanOrEqual(totalHistoryAudits + 1);
 
   const baselineActive = await runBaselineCredentials(
     `${BASE_ELIGIBLE} AND (sc.max_uses IS NULL OR ${BASE_USES} < sc.max_uses)`,
@@ -686,6 +690,8 @@ it("records rows read on rare/absent searches and avoids duplicate signing count
   expect(usedUp.credentialsQuery.results).toEqual(baselineUsedUp.results);
   expect(recordedRowsRead.active).toBeLessThan(baselineActive.rowsRead);
   expect(recordedRowsRead.used_up).toBeLessThan(baselineUsedUp.rowsRead);
+  // Early termination: active page 1 stops at LIMIT 101 without scanning all 255 history rows.
+  expect(recordedRowsRead.active).toBeLessThan(totalHistoryCredentials * 2 + totalHistoryAudits);
 
   for (const [actual, baseline] of [
     [active.credentialsQuery, baselineActive],
@@ -694,10 +700,11 @@ it("records rows read on rare/absent searches and avoids duplicate signing count
     const plan = await env.REGISTRY.prepare(`EXPLAIN QUERY PLAN ${actual.sql}`)
       .bind(...actual.values)
       .all();
-    const correlated = plan.results.filter((row) =>
-      String((row as { detail?: unknown }).detail ?? "").includes("CORRELATED SCALAR SUBQUERY"),
-    ).length;
-    expect(correlated).toBe(1);
+    const rows = plan.results as { id?: number; parent?: number; detail?: string }[];
+    expect(rows.some((row) => (row.detail ?? "").includes("TEMP B-TREE"))).toBe(false);
+    const auditPlan = rows.filter((row) => (row.detail ?? "").includes("signing_audits"));
+    expect(auditPlan).toHaveLength(1);
+    expect(auditPlan[0]?.parent).toBe(0);
     expect(baseline.correlatedSubqueries).toBe(2);
   }
 
@@ -711,11 +718,11 @@ it("records rows read on rare/absent searches and avoids duplicate signing count
   );
   expect(activePage2.credentialsQuery.results).toEqual(baselineActivePage2.results);
   expect(activePage2.credentialsQuery.rowsRead).toBeLessThan(baselineActivePage2.rowsRead);
-  expect(path(activePage2.html, "Show older credentials")).toBe("");
+  expect(path(activePage2.html, "Show older credentials")).toContain("credential_status=active");
 
   const searchPredicate =
     "(instr(lower(sc.id), lower(?)) > 0 OR instr(lower(vc.enterprise_name), lower(?)) > 0)";
-  const activeSearch = await fetchPage("?q=HIST-CREDENTIAL-10&credential_status=active");
+  const activeSearch = await fetchPage("?q=HIST-CREDENTIAL-25&credential_status=active");
   const baselineActiveSearch = await runBaselineCredentials(
     `${searchPredicate} AND ${BASE_ELIGIBLE} AND (sc.max_uses IS NULL OR ${BASE_USES} < sc.max_uses)`,
     activeSearch.credentialsQuery.values,
@@ -723,7 +730,7 @@ it("records rows read on rare/absent searches and avoids duplicate signing count
   expect(activeSearch.credentialsQuery.results).toEqual(baselineActiveSearch.results);
   expect(activeSearch.credentialsQuery.rowsRead).toBeLessThan(baselineActiveSearch.rowsRead);
 
-  const usedUpSearch = await fetchPage("?q=HIST-CREDENTIAL-10&credential_status=used_up");
+  const usedUpSearch = await fetchPage("?q=HIST-CREDENTIAL-25&credential_status=used_up");
   const baselineUsedUpSearch = await runBaselineCredentials(
     `${searchPredicate} AND ${BASE_ELIGIBLE} AND ${BASE_USES} >= sc.max_uses`,
     usedUpSearch.credentialsQuery.values,

@@ -48,6 +48,7 @@ type Registry = {
 };
 
 const USES = "(SELECT COUNT(*) FROM signing_audits sa WHERE sa.credential_id = sc.id)";
+const COUNTED_USES = "COUNT(sa.credential_id)";
 const NOT_REVOKED = "sc.revoked_at IS NULL AND vc.revoked_at IS NULL";
 const NOT_EXPIRED = "(sc.expires_at IS NULL OR sc.expires_at > ?)";
 
@@ -55,12 +56,12 @@ const CUSTOMER_STATUSES = {
   active: { label: "Active", sql: "revoked_at IS NULL" },
   revoked: { label: "Revoked", sql: "revoked_at IS NOT NULL" },
 };
-/** Each filter matches `credentialStatus`. A `?` in `sql` is `now`; `after` filters the computed `uses`. */
+/** Each filter matches `credentialStatus`. A `?` in `sql` is `now`; `having` filters grouped `uses`. */
 const CREDENTIAL_STATUSES = {
   active: {
     label: "Active",
     sql: `${NOT_REVOKED} AND ${NOT_EXPIRED}`,
-    after: "max_uses IS NULL OR uses < max_uses",
+    having: `sc.max_uses IS NULL OR ${COUNTED_USES} < sc.max_uses`,
   },
   revoked: { label: "Revoked", sql: "sc.revoked_at IS NOT NULL" },
   customer_revoked: {
@@ -71,9 +72,9 @@ const CREDENTIAL_STATUSES = {
   used_up: {
     label: "Used up",
     sql: `${NOT_REVOKED} AND ${NOT_EXPIRED} AND sc.max_uses IS NOT NULL`,
-    after: "uses >= max_uses",
+    having: `${COUNTED_USES} >= sc.max_uses`,
   },
-} satisfies Record<string, { label: string; sql: string; after?: string }>;
+} satisfies Record<string, { label: string; sql: string; having?: string }>;
 type CustomerStatus = keyof typeof CUSTOMER_STATUSES;
 type CredentialStatus = keyof typeof CREDENTIAL_STATUSES;
 
@@ -129,13 +130,36 @@ export async function readRegistry(
   ]);
   if (customerStatus)
     customerWhere.push({ sql: CUSTOMER_STATUSES[customerStatus].sql, values: [] });
-  const credentialWhere = searched(search, ["sc.id", "vc.enterprise_name"]);
-  const credentialAfter: Condition[] = [];
+  const deferCustomer = credentialStatus === "used_up" && !search;
+  const credentialWhere: Condition[] = deferCustomer
+    ? [
+        {
+          sql: `sc.revoked_at IS NULL AND ${NOT_EXPIRED} AND sc.max_uses IS NOT NULL`,
+          values: [now],
+        },
+      ]
+    : searched(search, ["sc.id", "vc.enterprise_name"]);
+  const credentialHaving: Condition[] = [];
   if (credentialStatus) {
-    const status: { sql: string; after?: string } = CREDENTIAL_STATUSES[credentialStatus];
-    credentialWhere.push({ sql: status.sql, values: status.sql.includes("?") ? [now] : [] });
-    if (status.after) credentialAfter.push({ sql: status.after, values: [] });
+    const status: { sql: string; having?: string } = CREDENTIAL_STATUSES[credentialStatus];
+    if (!deferCustomer) {
+      credentialWhere.push({ sql: status.sql, values: status.sql.includes("?") ? [now] : [] });
+    }
+    if (status.having) credentialHaving.push({ sql: status.having, values: [] });
   }
+  if (deferCustomer) {
+    credentialHaving.push({
+      sql: "EXISTS (SELECT 1 FROM verified_customers vc WHERE vc.id = sc.customer_id AND vc.revoked_at IS NULL)",
+      values: [],
+    });
+  }
+  const countUses = credentialHaving.length > 0;
+  const credentialColumns = deferCustomer
+    ? `sc.id, (SELECT vc.enterprise_name FROM verified_customers vc WHERE vc.id = sc.customer_id) AS enterprise_name, NULL AS customer_revoked_at, sc.created_at, sc.expires_at, sc.max_uses, sc.revoked_at, ${COUNTED_USES} AS uses`
+    : `sc.id, vc.enterprise_name, vc.revoked_at AS customer_revoked_at, sc.created_at, sc.expires_at, sc.max_uses, sc.revoked_at, ${countUses ? COUNTED_USES : USES} AS uses`;
+  const credentialFrom = deferCustomer
+    ? "signing_credentials sc LEFT JOIN signing_audits sa ON sa.credential_id = sc.id"
+    : `signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id${countUses ? " LEFT JOIN signing_audits sa ON sa.credential_id = sc.id" : ""}`;
   const [customers, credentials, audits] = await database.batch([
     pageStatement(
       database,
@@ -151,11 +175,11 @@ export async function readRegistry(
     pageStatement(
       database,
       {
-        columns: `sc.id, vc.enterprise_name, vc.revoked_at AS customer_revoked_at, sc.created_at, sc.expires_at, sc.max_uses, sc.revoked_at, ${USES} AS uses`,
-        from: "signing_credentials sc JOIN verified_customers vc ON vc.id = sc.customer_id",
+        columns: credentialColumns,
+        from: credentialFrom,
         rowid: "sc.rowid",
         where: credentialWhere,
-        after: credentialAfter,
+        ...(countUses ? { groupBy: "sc.rowid", having: credentialHaving } : {}),
       },
       cursors.credentials,
     ),

@@ -50,25 +50,28 @@ export function pageStatement(
     from: string;
     rowid: string;
     where?: Condition[];
-    after?: Condition[];
+    groupBy?: string;
+    having?: Condition[];
   },
   cursor: number,
 ): D1PreparedStatement {
   const where = query.where ?? [];
-  const after = query.after ?? [];
+  const having = query.having ?? [];
   const restrictions = where.map(({ sql }) => ` AND (${sql})`).join("");
-  const innerSql = `SELECT ${query.rowid} AS page_cursor, ${query.columns} FROM ${query.from} WHERE ${query.rowid} < ?${restrictions} ORDER BY ${query.rowid} DESC`;
-  const innerValues = [cursor, ...where.flatMap(({ values }) => values)];
-  if (after.length === 0) {
-    return database.prepare(`${innerSql} LIMIT ?`).bind(...innerValues, PAGE_SIZE + 1);
-  }
-  // LIMIT -1 keeps SQLite from flattening the CTE so projected subqueries run once per candidate.
-  const postRestrictions = after.map(({ sql }) => `(${sql})`).join(" AND ");
+  const groupClause = query.groupBy ? ` GROUP BY ${query.groupBy}` : "";
+  const havingClause = having.length
+    ? ` HAVING ${having.map(({ sql }) => `(${sql})`).join(" AND ")}`
+    : "";
   return database
     .prepare(
-      `WITH candidates AS (${innerSql} LIMIT -1) SELECT * FROM candidates WHERE ${postRestrictions} ORDER BY page_cursor DESC LIMIT ?`,
+      `SELECT ${query.rowid} AS page_cursor, ${query.columns} FROM ${query.from} WHERE ${query.rowid} < ?${restrictions}${groupClause}${havingClause} ORDER BY ${query.rowid} DESC LIMIT ?`,
     )
-    .bind(...innerValues, ...after.flatMap(({ values }) => values), PAGE_SIZE + 1);
+    .bind(
+      cursor,
+      ...where.flatMap(({ values }) => values),
+      ...having.flatMap(({ values }) => values),
+      PAGE_SIZE + 1,
+    );
 }
 
 /** Turn the rows of a `pageStatement` into a page. */
