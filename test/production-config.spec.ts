@@ -237,20 +237,28 @@ describe("deploy workflow", () => {
   it("keeps the names, ids and shortened values that wrangler lists out of the log", () => {
     // wrangler cuts a long value short, and a mask matches only the whole value.
     const step = deployWorkflow.split("\n      - name: Deploy to Cloudflare Workers\n")[1];
-    expect(step).toContain("\n        env:\n          WRANGLER_LOG: warn\n");
+    expect(step).toMatch(/^ {8}env:\n {10}WRANGLER_LOG: warn$/m);
   });
 
   it("writes the configuration before it reads the credential, and deploys only from that file", () => {
+    const migrate = [
+      "npx --no-install wrangler",
+      "d1 migrations apply REGISTRY --remote",
+      "--config wrangler.production.toml",
+    ].join(" ");
     const order = [
       "just production-config",
       "npm ci --ignore-scripts",
       "/actions/bao-secret@",
-      "command: d1 migrations apply REGISTRY --remote --config wrangler.production.toml",
-      "command: deploy --config wrangler.production.toml",
+      migrate,
+      "npx --no-install wrangler deploy --config wrangler.production.toml",
     ].map((step) => deployWorkflow.indexOf(step));
     expect(order.every((at) => at > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(deployWorkflow.match(/--config wrangler\.production\.toml/g)).toHaveLength(2);
-    expect(deployWorkflow.match(/wrangler-action@/g)).toHaveLength(2);
+    expect(deployWorkflow).not.toContain("wrangler-action");
+    const postCredential = deployWorkflow.split("/actions/bao-secret@")[1] ?? "";
+    expect(postCredential).not.toMatch(/\bnpm\s+(?:i|install|ci)\b/);
+    expect(postCredential).not.toMatch(/\bnpx\s+(?!--no-install\b)/);
   });
 });
