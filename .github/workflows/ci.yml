@@ -38,7 +38,7 @@ jobs:
           cache: npm
 
       - name: Install just
-        uses: rknightion/.github/.github/actions/setup-just@28aeb18a5e015f3a2df873d98bcd2e79659a0ee4 # v1.65.3
+        uses: rknightion/.github/.github/actions/setup-just@565a17310d5329160c7fcedacd5c4e1006db71b3 # v1.67.1
 
       # `just lint` runs actionlint. Download the pinned release and verify its checksum; the
       # hosted image carries no copy.
