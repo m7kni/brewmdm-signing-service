@@ -869,6 +869,7 @@ it("restores the R2 snapshot exactly, including credential limits and immutable 
   const target = env.RESTORED;
   await applyD1Migrations(target, env.TEST_MIGRATIONS);
   await target.exec(sql);
+  await expect(target.exec(sql)).rejects.toThrow("NOT NULL constraint failed");
   for (const table of ["verified_customers", "signing_credentials", "signing_audits"]) {
     const rows = async (db: D1Database) =>
       db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).raw();

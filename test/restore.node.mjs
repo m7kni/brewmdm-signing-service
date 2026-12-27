@@ -18,18 +18,16 @@ test("restore both a snapshot and a full Wrangler export into new databases", (t
       timeout: 30000,
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
     });
-    assert.equal(result.status, success ? 0 : 1, `unexpected exit for ${args[1]}`);
-    return result.stdout;
+    assert.equal(
+      result.status,
+      success ? 0 : 1,
+      `unexpected exit for ${args.slice(1, 3).join(" ")}`,
+    );
+    return result;
   };
   const d1 = (command, name, ...args) =>
-    run([
-      resolve("node_modules/wrangler/bin/wrangler.js"),
-      "d1",
-      command,
-      name,
-      "--local",
-      ...args,
-    ]);
+    run([resolve("node_modules/wrangler/bin/wrangler.js"), "d1", command, name, "--local", ...args])
+      .stdout;
   writeFileSync(
     join(cwd, "wrangler.json"),
     JSON.stringify({
@@ -74,6 +72,28 @@ test("restore both a snapshot and a full Wrangler export into new databases", (t
   d1("execute", "archive", "--file", "archive.sql");
   assert.ok(isDeepStrictEqual(rows("archive"), expected), "SQL export changed rows");
 
+  for (const action of [
+    "UPDATE signing_audits SET signed_at = 'changed'",
+    "DELETE FROM signing_audits",
+  ]) {
+    const result = run(
+      [
+        resolve("node_modules/wrangler/bin/wrangler.js"),
+        "d1",
+        "execute",
+        "archive",
+        "--local",
+        "--command",
+        action,
+      ],
+      false,
+    );
+    assert.ok(
+      result.stderr.includes("signing audits are immutable"),
+      "archive lost audit protection",
+    );
+  }
+
   const [customers, credentials, audits] = expected;
   const input = {
     schema_version: 2,
@@ -86,8 +106,10 @@ test("restore both a snapshot and a full Wrangler export into new databases", (t
     const payload = JSON.stringify(data);
     writeFileSync(join(cwd, "backup.json"), payload);
     const hash = checksum ?? createHash("sha256").update(payload).digest("hex");
-    const output = run([resolve("tools/restore.mjs"), "backup.json", hash, "restore.sql"], success);
-    assert.equal(output.length, 0);
+    const result = run([resolve("tools/restore.mjs"), "backup.json", hash, "restore.sql"], success);
+    assert.equal(result.stdout.length, 0);
+    assert.ok(!result.stderr.includes(customers[0].contact_email));
+    assert.ok(!result.stderr.includes(credentials[0].credential_digest));
   };
   convert(input, false, "0".repeat(64));
   convert({ ...input, schema_version: 1 }, false);
