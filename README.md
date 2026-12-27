@@ -6,9 +6,20 @@
 [![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-003f40?style=flat)](docs/telemetry.md)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-003f40?style=flat)](LICENSE)
 
-Cloudflare Worker that signs a [BrewMDM](https://brewmdm.app) instance's Apple Push Notification service (APNs) push-certificate CSR using an Apple MDM vendor signing identity, backed by a Cloudflare D1 verified-customer registry and immutable per-signing audit log. It stays outside the control plane so the vendor certificate and key never enter the product. The customer generates and keeps its own push private key and sends only the DER PKCS#10 certificate signing request (CSR).
+Self-hosted Cloudflare Worker that signs Apple MDM push certificate requests for [BrewMDM](https://brewmdm.app/).
+The Worker uses the operator's Apple MDM vendor certificate to turn a certificate signing request
+(CSR) into a file for the Apple Push Certificates Portal. The portal issues the push certificate.
 
-This repository ships no certificate, no key and no deployment configuration. To run the service you need an MDM vendor signing certificate that Apple issued to your own organisation. [Run your own signing service](docs/self-hosting.md) is the setup guide. BrewMDM operates its own instance for its verified customers; that instance's certificate and configuration are not here. To ask for access to it, use the [BrewMDM contact page](https://brewmdm.app/contact/).
+The control plane sends only the DER PKCS#10 request and keeps its own Apple Push Notification
+service (APNs) private key. The signing service holds the vendor certificate and key separately
+from the control plane. Cloudflare D1 stores verified-customer records and an immutable audit row
+for each signing.
+
+To deploy the Worker, supply an MDM vendor signing certificate issued by Apple to your organisation,
+along with its private key and your deployment configuration. Follow the
+[self-hosting guide](docs/self-hosting.md) for the prerequisites and setup.
+BrewMDM operates an instance for verified customers. Use the
+[BrewMDM contact page](https://brewmdm.app/contact/) to ask for access.
 
 ## Architecture
 
