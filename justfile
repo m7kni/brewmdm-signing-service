@@ -57,6 +57,7 @@ knip:
 [no-exit-message]
 test filter="":
     npx vitest run {{ filter }}
+    if [[ -z {{ quote(filter) }} ]]; then node --test test/restore.node.mjs; fi
 
 # dry-run the Worker bundle
 [group('build')]
@@ -86,6 +87,11 @@ db-migrate:
 [group('infra')]
 db-export output:
     npx wrangler d1 export REGISTRY --remote --config wrangler.production.toml --output {{ quote(output) }}
+
+# verify a version 2 registry snapshot and write a private SQL file without connecting to D1
+[group('infra')]
+db-restore-sql snapshot sha256 output:
+    @node tools/restore.mjs {{ quote(snapshot) }} {{ quote(sha256) }} {{ quote(output) }}
 
 # write wrangler.production.toml from deployment variables in the environment (docs/self-hosting.md lists them)
 [group('release')]
