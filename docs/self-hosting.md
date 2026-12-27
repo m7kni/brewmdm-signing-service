@@ -323,7 +323,8 @@ for `/sign` on your hostname. If your control planes call from known addresses, 
   empty or malformed. `secrets_missing` means the certificate or key secret is not set.
 - **Backups.** A daily job writes `backups/YYYY-MM-DD.json` to the bucket. **Back up now** on the
   admin page does the same on demand, replacing that day's file, and `just db-export <path>` writes a
-  SQL export to a local file.
+  SQL export to a local file. For each SQL archive, record its SHA-256 and the three table counts
+  while writes are paused. See [Restore the registry](#restore-the-registry).
 - **Audit.** `GET /admin/api/export` returns every record, with every signing. Audit rows cannot be
   changed or deleted.
 - **Listings.** `GET /admin/api/customers`, `/admin/api/credentials` and `/admin/api/audits` return
@@ -335,3 +336,79 @@ for `/sign` on your hostname. If your control planes call from known addresses, 
   `just db-migrate` and `just deploy`. Apply the schema before the code. With the workflow, a
   change to `main` does both.
 - **Rotation and recovery.** See [custody, rotation and recovery](key-custody-runbook.md).
+
+## Restore the registry
+
+Stop signing, admin writes and scheduled backups first. Preserve the damaged database and any
+later audit records. A restore can lose signings, undo revocations and reset usage limits.
+Rolling back the Worker changes code only. The workflow applies forward migrations before it
+publishes code. A failed deployment or rollback leaves those schema changes and all data in D1.
+Check that the Worker you intend to run can use the recovered schema.
+
+For recent damage to an existing database, prefer [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+if you need a consistent point just before the incident. The window is 7 days on Workers Free
+and 30 days on Workers Paid. Check the available bookmark and preserve the current state before
+confirming an in-place rewind. It replaces the whole database, including migration history.
+For a missing database, older recovery point or separate copy, use one of the files below.
+
+Use a private workstation and an encrypted directory outside the checkout for files and logs.
+Set `umask 077`. Never display rows, send SQL to a shared terminal or paste import errors into
+logs or tickets. Rehearse only with synthetic records: `just test` runs both paths against local
+databases without a deployment.
+
+### Prepare an empty destination
+
+Create a new, unbound D1 database in the dashboard. Use a separate checkout with the same
+migrations as the backup and the restore recipe below. Run `just setup` and copy `wrangler.toml`
+to `wrangler.production.toml`.
+Set only `database_name` and `database_id` for `REGISTRY` to the **new** database. Check both
+against the dashboard before each confirmation. Keep the live configuration unchanged. Use one
+source below, never both. If any step fails, keep the destination offline and start with another
+empty database. Never overwrite rows or disable the audit triggers.
+
+### From a daily snapshot
+
+Download the original `backups/YYYY-MM-DD.json` bytes from R2. Record the object's `sha256`
+custom metadata and the three counts. The admin export lacks credential digests and cannot
+replace this file. Apply the migrations to the new database, then generate and import the inserts:
+
+```sh
+just db-migrate
+just db-restore-sql /private/path/backup.json '<sha256-from-metadata>' /private/path/restore.sql
+npx wrangler d1 execute REGISTRY --remote --config wrangler.production.toml --file /private/path/restore.sql
+```
+
+Stop on any error. The converter checks the checksum, version 2 layout and row counts. It creates
+an owner-only file and refuses to replace one. The SQL requires empty tables and inserts customers
+before credentials, then audits. It preserves the original digests, not plaintext bearers.
+
+### From a SQL export
+
+Use a trusted full `just db-export` file. Verify it against your archive checksum and use the
+counts recorded at export. **Do not migrate first.** The export includes schema, rows and
+triggers. Import the file intact so parent rows precede credentials.
+
+```sh
+npx wrangler d1 execute REGISTRY --remote --config wrangler.production.toml --file /private/path/export.sql
+```
+
+### Check before switching
+
+In the new database's D1 console, compare the three totals with the backup. Expect zero orphans
+and both `signing_audits_no_update` and `signing_audits_no_delete` with their original abort
+conditions. Check the migration history against the backup release.
+
+```sql
+SELECT (SELECT count(*) FROM verified_customers) AS customers,
+       (SELECT count(*) FROM signing_credentials) AS credentials,
+       (SELECT count(*) FROM signing_audits) AS audits;
+SELECT count(*) AS orphans FROM signing_credentials c
+LEFT JOIN verified_customers v ON v.id = c.customer_id WHERE v.id IS NULL;
+SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'signing_audits';
+SELECT name FROM d1_migrations ORDER BY id;
+```
+
+Keep signing off if anything differs. Account for every later signing and revocation before
+switching. Apply any newer migrations to the replacement, then update the deployment's `REGISTRY`
+binding and redeploy. Check the service before resuming traffic and backups. Remove temporary
+copies securely and retain the original archive under your backup policy.
