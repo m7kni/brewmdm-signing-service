@@ -57,6 +57,7 @@ knip:
 [no-exit-message]
 test filter="":
     npx vitest run {{ filter }}
+    if [[ -z {{ quote(filter) }} ]]; then node --test test/restore.node.mjs; fi
 
 # dry-run the Worker bundle
 [group('build')]

@@ -22,6 +22,7 @@ import {
   type SigningEnv,
   type SigningPolicy,
 } from "../worker/index";
+import { restoreSql } from "../tools/restore-snapshot";
 import signingContract from "../docs/self-hosting.md?raw";
 import defaultConfiguration from "../wrangler.toml?raw";
 import { base64Url, createAccessFixture, serviceEmail } from "./admin-session";
@@ -843,6 +844,46 @@ it("enforces Attachment 10 eligibility metadata, credential options and authenti
   } finally {
     fetchSpy.mockRestore();
   }
+});
+
+it("restores the R2 snapshot exactly, including credential limits and immutable history", async () => {
+  if (!env.BACKUPS) throw new Error("expected BACKUPS binding in test environment");
+  const { generated, id, request, config } = await createSigningFixture();
+  await env.REGISTRY.prepare("UPDATE signing_credentials SET max_uses = 2 WHERE id = ?")
+    .bind(id)
+    .run();
+  await env.REGISTRY.prepare(
+    "UPDATE verified_customers SET verification_notes = ? WHERE id = (SELECT customer_id FROM signing_credentials WHERE id = ?)",
+  )
+    .bind("O'Brien;\n確認", id)
+    .run();
+  const sign = async (database: D1Database) =>
+    (await handleSigningRequest(request(), { ...config, REGISTRY: database }, generated.policy))
+      .status;
+  expect(await sign(env.REGISTRY)).toBe(200);
+  const backup = await backupRegistry({ REGISTRY: env.REGISTRY, BACKUPS: env.BACKUPS });
+  const object = await env.BACKUPS.get(backup.key);
+  if (!object?.customMetadata?.sha256) throw new Error("missing backup checksum");
+  const bytes = await object.arrayBuffer();
+  const sql = await restoreSql(bytes, object.customMetadata.sha256);
+  const target = env.RESTORED;
+  await applyD1Migrations(target, env.TEST_MIGRATIONS);
+  await target.exec(sql);
+  for (const table of ["verified_customers", "signing_credentials", "signing_audits"]) {
+    const rows = async (db: D1Database) =>
+      db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).raw();
+    const expected = await rows(env.REGISTRY);
+    expect(expected.length).toBeGreaterThan(0);
+    expect(JSON.stringify(await rows(target)) === JSON.stringify(expected), table).toBe(true);
+  }
+  for (const action of [
+    "UPDATE signing_audits SET signed_at = 'changed'",
+    "DELETE FROM signing_audits",
+  ]) {
+    await expect(target.prepare(action).run()).rejects.toThrow("signing audits are immutable");
+  }
+  expect(await sign(target)).toBe(200);
+  expect(await sign(target)).toBe(401);
 });
 
 it("writes a checksummed daily registry backup to R2 via scheduled cron and authenticated admin trigger", async () => {

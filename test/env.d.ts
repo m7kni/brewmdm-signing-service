@@ -14,6 +14,7 @@ import type { SigningEnv } from "../worker/index.ts";
 declare global {
   namespace Cloudflare {
     interface Env extends SigningEnv {
+      RESTORED: D1Database;
       TEST_MIGRATIONS: { name: string; queries: string[] }[];
     }
   }

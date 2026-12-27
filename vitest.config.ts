@@ -9,6 +9,7 @@ export default defineConfig({
       // no OTLP_EXPORT_AUTHORIZATION, and a failed get() surfaces as an uncaught exception.
       // test/telemetry.spec.ts supplies its own endpoint and fake store.
       miniflare: {
+        d1Databases: ["REGISTRY", "RESTORED"],
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
           OTLP_EXPORT_ENDPOINT: "",
