@@ -42,7 +42,7 @@ jobs:
       # store, not the commit.
       - name: Mint a release token for this repository
         id: broker
-        uses: rknightion/.github/.github/actions/broker-token@4c357ce7cfb8d9b7f6282fd66125ec065daa7458 # v1.69.1
+        uses: rknightion/.github/.github/actions/broker-token@8151753e1ac3fba57f1a8c8935a9504509520e26 # v1.69.8
         with:
           permission-set: release-please-brewmdm-signing-service
           tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
