@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/m7kni/brewmdm-signing-service/compare/v1.2.0...v1.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **deps:** update dependency @peculiar/x509 to v3.1.1 ([#80](https://github.com/m7kni/brewmdm-signing-service/issues/80)) ([034110f](https://github.com/m7kni/brewmdm-signing-service/commit/034110f5ff632df1b1c1b9ec5c511f71547efda8))
+
 ## [1.2.0](https://github.com/m7kni/brewmdm-signing-service/compare/v1.1.0...v1.2.0) (2026-12-25)
 
 
