@@ -32,7 +32,7 @@ detail: write the shape, not the instance. Land by pull request only. Never name
   a self-hosted label.
 - Pre-push and landing: before pushing, changed-file formatting and light lint only
   (`just --fmt --check`, `git diff --check`, `biome format`/`biome lint` on changed JS/TS files,
-  `actionlint` on changed workflows) may run locally; no tests, no compiles, no `tsc` typecheck, no
+  `arbitre --profile correctness` on changed workflows) may run locally; no tests, no compiles, no `tsc` typecheck, no
   full-repo lint, no Worker dry-run, and no local-load or concurrency caps (the full gate `just check`
   runs in hosted CI `ci-success`). Open ready pull requests without waiting in draft for red proofs (run any red
   proof in parallel), do not wait for `main`'s merge run between landings (check `main` and stop

@@ -1,0 +1,2 @@
+# No custom runner labels. Keep the profile aligned with `just lint-workflows`.
+profile: correctness
