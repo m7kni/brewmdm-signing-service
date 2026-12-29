@@ -59,7 +59,7 @@ jobs:
       runs-on: ubuntu-24.04
 
   # The shared pr-metadata job runs the privacy sweep, zizmor (enforce) and the frozen backlog
-  # check; any finding fails the pull request. actionlint runs in ci.yml through `just lint`.
+  # check; any finding fails the pull request. arbitre runs in ci.yml through `just lint`.
   pr-metadata:
     permissions:
       contents: read

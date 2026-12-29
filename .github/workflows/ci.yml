@@ -40,29 +40,33 @@ jobs:
       - name: Install just
         uses: rknightion/.github/.github/actions/setup-just@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
 
-      # `just lint` runs actionlint. Download the pinned release and verify its checksum; the
+      # `just lint` runs arbitre. Download the pinned release and verify its checksums; the
       # hosted image carries no copy.
-      - name: Install checksum-verified actionlint
+      - name: Install checksum-verified arbitre
         env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          ARBITRE_VERSION: "3.2.0"
+          ARBITRE_SHA256: "6773f6aa86ec80d1a613f2b5e27e93ba54100581e36499bdffa4df9325d055f3"
+          ARBITRE_BIN_SHA256: "8426d63c5c2cb69fbe6409685f76f45595321d6850953b9fdd15175c10517065"
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/actionlint.tar.gz"
-          curl --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
+          archive="$RUNNER_TEMP/arbitre.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --retry 3 --connect-timeout 10 --max-time 120 \
             --output "$archive" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/actionlint-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/actionlint-bin" actionlint
-          echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
+            "https://github.com/jdx/arbitre/releases/download/v${ARBITRE_VERSION}/arbitre_${ARBITRE_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ARBITRE_SHA256" "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/arbitre-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/arbitre-bin" arbitre
+          printf '%s  %s\n' "$ARBITRE_BIN_SHA256" "$RUNNER_TEMP/arbitre-bin/arbitre" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/arbitre-bin/arbitre"
+          echo "$RUNNER_TEMP/arbitre-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/arbitre-bin/arbitre" --version | head -n1
 
-      # actionlint hands every `run:` script to shellcheck only when shellcheck is on PATH:
-      # without it those checks are skipped without a word. The hosted image carries it; require it.
+      # arbitre hands every `run:` script to shellcheck only when shellcheck is on PATH:
+      # without it those checks are skipped. The hosted image carries it; require it.
       - name: Verify shellcheck is present
         run: |
           set -euo pipefail
-          command -v shellcheck >/dev/null 2>&1 || { echo "::error::shellcheck is missing; actionlint would skip shell checks without it"; exit 1; }
+          command -v shellcheck >/dev/null 2>&1 || { echo "::error::shellcheck is missing; arbitre would skip shell checks without it"; exit 1; }
           shellcheck --version | sed -n 2p
 
       - name: Install dependencies

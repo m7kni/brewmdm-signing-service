@@ -13,7 +13,7 @@ facts is edited here; changes to the rest go to that repository.
 <!-- vended:repo-facts:begin -->
 This is a Cloudflare Worker (TypeScript, Biome, Vitest) that signs push-certificate requests, with a
 D1 registry. `just setup` expects Node 26 and `just` 1.58 and installs the rest with `npm ci`.
-`just check` is the whole gate and is what pull request CI runs: Biome format and lint, actionlint on
+`just check` is the whole gate and is what pull request CI runs: Biome format and lint, arbitre on
 the workflow, `tsc --noEmit`, `wrangler deploy --dry-run` and the Vitest suite. It needs no secrets and
 no network beyond the npm registry. Tests use their own throwaway keypair; never read, print or copy
 the real vendor key, which only an operator places. A pull request never deploys: the deploy workflow
