@@ -77,23 +77,62 @@ jobs:
               ;;
           esac
 
-      - name: Prepare actionlint with the base runner policy
+      - name: Prepare arbitre with the base runner policy
         id: lint_setup
         working-directory: audit
+        env:
+          ARBITRE_VERSION: '3.2.0'
+          ARBITRE_LINUX_AMD64_SHA256: '6773f6aa86ec80d1a613f2b5e27e93ba54100581e36499bdffa4df9325d055f3'
+          ARBITRE_LINUX_ARM64_SHA256: '3e2674a588bcec47047b0a722b144e0712b04f93f629ad6ee4b0234356c37894'
+          ARBITRE_LINUX_AMD64_BIN_SHA256: '8426d63c5c2cb69fbe6409685f76f45595321d6850953b9fdd15175c10517065'
+          ARBITRE_LINUX_ARM64_BIN_SHA256: 'b29687d486680c60fbd9157bacdbd12ceef3e4d36011541faefd18908561b64a'
+          RUNNER_ARCH: ${{ runner.arch }}
+          RUNNER_OS: ${{ runner.os }}
         run: |
-          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          if [ "${RUNNER_OS}" != "Linux" ]; then
+            printf 'arbitre fallback supports Linux only (os=%s arch=%s)\n' "${RUNNER_OS}" "${RUNNER_ARCH}" >&2
+            exit 1
+          fi
+          case "${RUNNER_ARCH}" in
+            X64)
+              arch="amd64"
+              expected_sha="${ARBITRE_LINUX_AMD64_SHA256}"
+              expected_bin_sha="${ARBITRE_LINUX_AMD64_BIN_SHA256}"
+              ;;
+            ARM64)
+              arch="arm64"
+              expected_sha="${ARBITRE_LINUX_ARM64_SHA256}"
+              expected_bin_sha="${ARBITRE_LINUX_ARM64_BIN_SHA256}"
+              ;;
+            *)
+              printf 'arbitre fallback does not support arch=%s (os=%s)\n' "${RUNNER_ARCH}" "${RUNNER_OS}" >&2
+              exit 1
+              ;;
+          esac
+          archive="$RUNNER_TEMP/arbitre_${ARBITRE_VERSION}_linux_${arch}.tar.gz"
           curl --fail --location --retry 3 --output "$archive" \
-            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum --check --strict
-          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
-          # actionlint resolves local actions only inside a Git project. Give
+            "https://github.com/jdx/arbitre/releases/download/v${ARBITRE_VERSION}/arbitre_${ARBITRE_VERSION}_linux_${arch}.tar.gz"
+          echo "${expected_sha}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" arbitre
+          echo "${expected_bin_sha}  $RUNNER_TEMP/arbitre" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/arbitre"
+          # arbitre resolves local actions only inside a Git project. Give
           # the filtered manifests a fresh root, never the checkout's Git data.
           git init --quiet --template=
 
-      - name: Run actionlint with the base runner policy
+      - name: Run arbitre with the base runner policy
         working-directory: audit
         run: |
-          "$RUNNER_TEMP/actionlint" -config-file .github/actionlint.yaml .github/workflows/*
+          if [ -f .github/arbitre.yaml ]; then
+            config=.github/arbitre.yaml
+          elif [ -f .github/arbitre.yml ]; then
+            config=.github/arbitre.yml
+          elif [ -f .github/actionlint.yaml ]; then
+            config=.github/actionlint.yaml
+          else
+            config=.github/actionlint.yml
+          fi
+          "$RUNNER_TEMP/arbitre" --profile correctness --config-file "$config" .github/workflows/*
 
       - name: Set the reusable checker's hash-pin policy
         run: |
@@ -121,10 +160,19 @@ jobs:
 
       # Run after collection so neither linter sees the deliberately invalid
       # fixture as part of the candidate. Never execute the fixture action.
-      - name: Prove actionlint rejects undeclared local action inputs
+      - name: Prove arbitre rejects undeclared local action inputs
         if: ${{ !cancelled() && steps.lint_setup.outcome == 'success' }}
         working-directory: audit
         run: |
+          if [ -f .github/arbitre.yaml ]; then
+            config=.github/arbitre.yaml
+          elif [ -f .github/arbitre.yml ]; then
+            config=.github/arbitre.yml
+          elif [ -f .github/actionlint.yaml ]; then
+            config=.github/actionlint.yaml
+          else
+            config=.github/actionlint.yml
+          fi
           fixture=$(mktemp -d ./lint-fixture.XXXXXX)
           caller=$(mktemp .github/workflows/lint-fixture.XXXXXX.yml)
           cat > "$fixture/action.yml" <<'YAML'
@@ -150,12 +198,12 @@ jobs:
                   with:
                     undeclared-fixture-input: example
           YAML
-          if output=$("$RUNNER_TEMP/actionlint" -no-color -config-file .github/actionlint.yaml "$caller" 2>&1); then
-            echo 'actionlint accepted an undeclared local action input' >&2
+          if output=$("$RUNNER_TEMP/arbitre" --profile correctness --no-color --config-file "$config" "$caller" 2>&1); then
+            echo 'arbitre accepted an undeclared local action input' >&2
             exit 1
           fi
           printf '%s\n' "$output"
-          grep -F 'undeclared-fixture-input' <<< "$output" | grep -F '[action]'
+          grep -F 'undeclared-fixture-input' <<< "$output" | grep -F '[unknown-action-input]'
 
       - name: Prove independent pull request workflow policy
         if: ${{ !cancelled() && steps.engine.outcome == 'success' }}
