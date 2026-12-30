@@ -109,6 +109,8 @@ type ParsedCertificate = {
   signatureHash: "SHA-1" | "SHA-256";
 };
 
+const ADMIN_HTML_CONTENT_TYPE = "text/html; charset=utf-8";
+
 function response(
   body: string,
   status: number,
@@ -122,6 +124,10 @@ function response(
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
       ...headers,
+      ...(contentType === ADMIN_HTML_CONTENT_TYPE && {
+        "content-security-policy": "frame-ancestors 'none'",
+        "x-frame-options": "DENY",
+      }),
     },
   });
 }
@@ -932,7 +938,7 @@ export async function admin(
       certificate: certificateHealth(env.MDM_VENDOR_CERT_PEM),
       backups: Boolean(env.BACKUPS),
     });
-    return response(page, 200, "text/html; charset=utf-8");
+    return response(page, 200, ADMIN_HTML_CONTENT_TYPE);
   }
   const listing = /^\/admin\/api\/(customers|credentials|audits)$/.exec(pathname);
   if (listing && request.method === "GET") {
