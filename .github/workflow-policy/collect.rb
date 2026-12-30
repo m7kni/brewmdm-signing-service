@@ -9,14 +9,14 @@ require 'psych'
 
 LINUX = 'ubuntu-24.04'
 # Every image a repository may name. A new GitHub-hosted image is added here, not by a repository.
-HOSTED_IMAGES = [LINUX, 'ubuntu-24.04-arm', 'macos-26', 'xcode-27'].freeze
+HOSTED_IMAGES = [LINUX, 'ubuntu-24.04-arm', 'ubuntu-26.04', 'ubuntu-26.04-arm', 'macos-26', 'xcode-27'].freeze
 # The repository's own audited shared workflow versions and runner exceptions, read from the base
 # commit. The sync never writes it, so only a change to the repository can approve either. See
 # vended/README.md.
 POLICY = '.github/workflow-policy/policy.json'
 WORKFLOW = %r{\A\.github/workflows/[^/]+\.ya?ml\z}
 MANIFESTS = %w[action.yml action.yaml].freeze
-WAIVER = /#\s*(?:(?:zizmor|actionlint)\s*:|arbitre\s+ignore\b)/i
+WAIVER = /#\s*(?:(?:zizmor|actionlint)\s*:|(?:arbitre|actionlint|jactionlint)\s+ignore\b)/i
 LINT_CONFIGS = %w[
   .github/arbitre.yaml
   .github/arbitre.yml

@@ -215,6 +215,22 @@ fixtures = [
         },
         "Inline lint exception scope changed",
     ),
+    *(
+        (
+            f"{tool} ignore above step",
+            {workflow: caller, action: manifest},
+            {
+                workflow: caller.replace(
+                    "      - uses: ./fixtures/tool",
+                    "      # "
+                    + f"{tool} ignore=unknown-action-input\n      - uses: ./fixtures/tool",
+                ),
+                action: manifest,
+            },
+            "Inline lint exception scope changed",
+        )
+        for tool in ("arbitre", "actionlint", "jactionlint")
+    ),
 ]
 
 refused = "Expected an approved GitHub-hosted runner"
@@ -232,6 +248,7 @@ for label, value in [
         expression("github.event.repository.private && 'ci-fleet-x64-small' || 'ubuntu-24.04'"),
     ),
     ("another hosted label", "ubuntu-latest"),
+    ("undeclared Ubuntu 26.04 runner", "ubuntu-26.04"),
     ("runner array", ["ubuntu-24.04", "ci-fleet-x64-small"]),
     ("runner group", {"group": "zoomies-private"}),
 ]:
@@ -340,6 +357,19 @@ def declared_job(rule):
         }
     return {"runs-on": rule, "steps": steps}
 
+
+# Exercise both Ubuntu 26.04 labels even if this repository has not declared them.
+for label, rule in [
+    ("declared Ubuntu 26.04 runner", "ubuntu-26.04"),
+    (
+        "declared Ubuntu 26.04 matrix",
+        {"matrix": {"include": [{"runner": "ubuntu-26.04"}, {"runner": "ubuntu-26.04-arm"}]}},
+    ),
+]:
+    text = json.dumps({"on": "pull_request", "jobs": {"verify": declared_job(rule)}})
+    fixtures.append(
+        (label, {declaration: policy({workflow: {"verify": rule}}), workflow: text}, {}, None)
+    )
 
 # Every exception this repository declares: the exact job passes and near misses do not.
 for path, jobs in runners.items():
