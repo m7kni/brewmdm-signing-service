@@ -1,7 +1,8 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { submitOnce } from "../worker/admin-client";
-import { callAdmin, serviceEmail, signInAdmin } from "./admin-session";
+import worker from "../worker/index";
+import { callAdmin, createAccessFixture, serviceEmail, signInAdmin } from "./admin-session";
 
 beforeAll(signInAdmin);
 
@@ -57,6 +58,37 @@ function row(html: string, text: string): string {
   expect(rows).toHaveLength(1);
   return rows[0] as string;
 }
+
+it("sets response headers only on admin HTML", async () => {
+  const access = { issuer: "https://page-access.example.test", audience: "admin-page-test" };
+  const { token } = await createAccessFixture(access);
+  const headers = { "cf-access-jwt-assertion": await token() };
+  const get = (path: string) =>
+    worker.fetch(new Request(`https://signing.example.test${path}`, { headers }), {
+      REGISTRY: env.REGISTRY,
+      ADMIN_SERVICE_EMAIL: serviceEmail,
+      ADMIN_ACCESS_ISSUER: access.issuer,
+      ADMIN_ACCESS_AUDIENCE: access.audience,
+    });
+
+  const html = await get("/admin");
+  expect(html.status).toBe(200);
+  expect(html.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(html.headers.get("content-security-policy"), "admin HTML document policy").toBe(
+    "frame-ancestors 'none'",
+  );
+  expect(html.headers.get("x-frame-options")).toBe("DENY");
+
+  for (const [path, status] of [
+    ["/admin/api/customers", 200],
+    ["/admin?credentials=x", 400],
+  ] as const) {
+    const reply = await get(path);
+    expect(reply.status).toBe(status);
+    expect(reply.headers.get("content-security-policy")).toBeNull();
+    expect(reply.headers.get("x-frame-options")).toBeNull();
+  }
+});
 
 it("puts Issue and Revoke on the rows and shows a credential's uses beside its limit", async () => {
   const customer = await createCustomer("Row Actions Ltd");
