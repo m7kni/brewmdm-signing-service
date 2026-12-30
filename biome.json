@@ -9,7 +9,6 @@
       "!**/*.yaml",
       "!!backlog",
       "!!.github/tracker",
-      "!!worker-configuration.d.ts",
       "!!dist"
     ]
   },

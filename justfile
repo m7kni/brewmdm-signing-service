@@ -65,11 +65,6 @@ test filter="":
 build:
     npx wrangler deploy --dry-run --outdir dist
 
-# regenerate committed generated files: the Worker environment types
-[group('gen')]
-gen:
-    npx wrangler types
-
 # the full gate, and the pre-commit bar
 [group('check')]
 check: fmt-check lint typecheck knip build test
