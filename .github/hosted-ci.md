@@ -12,7 +12,7 @@ check runs. Keep public contributions closed until you verify these settings:
   the deploy masks in its log, none of them a credential: check that this is still true, and that no deployment identity trusts a pull request ref.
 - Keep `ci-success` and `pr-metadata-success` required. Require `Trusted workflow lint` from
   [Workflow policy](workflows/workflow-policy.yml) in an active ruleset for `main`, with GitHub
-  Actions as the source. Keep actionlint and zizmor enforcing. A required status name alone can be
+  Actions as the source. Keep arbitre and zizmor enforcing. A required status name alone can be
   copied, so check an outside contributor's workflow diff against the protected base before
   approving a run.
 - Use [CODEOWNERS](CODEOWNERS) to request review for changes under `.github/`. Do not require
