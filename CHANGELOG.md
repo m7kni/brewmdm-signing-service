@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/m7kni/brewmdm-signing-service/compare/v1.2.1...v1.2.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **admin:** set document headers on the admin page ([#96](https://github.com/m7kni/brewmdm-signing-service/issues/96)) ([f357fce](https://github.com/m7kni/brewmdm-signing-service/commit/f357fceff8b42fe630b2b5e9c1d9a5a1c20d4b5a))
+
 ## [1.2.1](https://github.com/m7kni/brewmdm-signing-service/compare/v1.2.0...v1.2.1) (2026-12-28)
 
 
