@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/m7kni/brewmdm-signing-service/compare/v1.2.2...v1.2.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* send a null body for 204 admin revoke responses ([#108](https://github.com/m7kni/brewmdm-signing-service/issues/108)) ([17ff8c2](https://github.com/m7kni/brewmdm-signing-service/commit/17ff8c2c1807584d4cffc078169ab0361f4c8099))
+
 ## [1.2.2](https://github.com/m7kni/brewmdm-signing-service/compare/v1.2.1...v1.2.2) (2026-12-30)
 
 
