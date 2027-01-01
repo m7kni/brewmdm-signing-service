@@ -90,7 +90,12 @@ it("tells a revoked record from one that does not exist", async () => {
   const id = await create("/admin/api/customers", customer);
   const credential = await create(`/admin/api/customers/${id}/credentials`, {});
   for (const path of [`/admin/api/credentials/${credential}`, `/admin/api/customers/${id}`]) {
-    expect((await callAdmin(`${path}/revoke`, {})).status).toBe(204);
+    const revoked = await callAdmin(`${path}/revoke`, {});
+    expect(revoked.status).toBe(204);
+    expect(await revoked.text()).toBe("");
+    expect(revoked.headers.get("content-type")).toBeNull();
+    expect(revoked.headers.get("cache-control")).toBe("no-store");
+    expect(revoked.headers.get("x-content-type-options")).toBe("nosniff");
     expect((await callAdmin(`${path}/revoke`, {})).status).toBe(409);
   }
   expect((await callAdmin(`/admin/api/customers/${id}/credentials`, {})).status).toBe(409);

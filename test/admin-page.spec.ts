@@ -140,7 +140,10 @@ it("starts the row's Issue button name with the words it shows", async () => {
 it("offers no action on a revoked customer and marks its credentials", async () => {
   const customer = await createCustomer("Revoked Ltd");
   const { id } = await issueCredential(customer, {});
-  expect((await callAdmin(`/admin/api/customers/${customer}/revoke`, {})).status).toBe(204);
+  const revoked = await callAdmin(`/admin/api/customers/${customer}/revoke`, {});
+  expect(revoked.status).toBe(204);
+  expect(await revoked.text()).toBe("");
+  expect(revoked.headers.get("content-type")).toBeNull();
   const html = await page();
   expect(html).not.toContain(`/admin/api/customers/${customer}/`);
   expect(row(html, `/admin/api/credentials/${id}/revoke`)).toContain(

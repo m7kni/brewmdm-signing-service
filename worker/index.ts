@@ -112,7 +112,7 @@ type ParsedCertificate = {
 const ADMIN_HTML_CONTENT_TYPE = "text/html; charset=utf-8";
 
 function response(
-  body: string,
+  body: string | null,
   status: number,
   contentType = "text/plain",
   headers: Record<string, string> = {},
@@ -120,14 +120,15 @@ function response(
   return new Response(body, {
     status,
     headers: {
-      "content-type": contentType,
+      ...(body !== null && { "content-type": contentType }),
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
       ...headers,
-      ...(contentType === ADMIN_HTML_CONTENT_TYPE && {
-        "content-security-policy": "frame-ancestors 'none'",
-        "x-frame-options": "DENY",
-      }),
+      ...(body !== null &&
+        contentType === ADMIN_HTML_CONTENT_TYPE && {
+          "content-security-policy": "frame-ancestors 'none'",
+          "x-frame-options": "DENY",
+        }),
     },
   });
 }
@@ -1002,7 +1003,7 @@ export async function admin(
       .bind(new Date().toISOString(), customerRevoke[1])
       .run();
     return result.meta.changes === 1
-      ? response("", 204)
+      ? response(null, 204)
       : noActiveRecord(env, "verified_customers", customerRevoke[1]);
   }
   const credentialCreate = /^\/admin\/api\/customers\/([0-9a-f-]+)\/credentials$/.exec(pathname);
@@ -1049,7 +1050,7 @@ export async function admin(
       .bind(new Date().toISOString(), credentialRevoke[1])
       .run();
     return result.meta.changes === 1
-      ? response("", 204)
+      ? response(null, 204)
       : noActiveRecord(env, "signing_credentials", credentialRevoke[1]);
   }
   return response("Not found", 404);
