@@ -53,7 +53,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: rknightion/.github/.github/workflows/ac-evidence.yml@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+    uses: rknightion/.github/.github/workflows/ac-evidence.yml@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
     with:
       enforce-all-prs: true
       runs-on: ubuntu-24.04
@@ -65,7 +65,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: rknightion/.github/.github/workflows/pr-metadata.yml@2efa67952feb364ad519f84e2d1401387716f273 # v1.72.1
+    uses: rknightion/.github/.github/workflows/pr-metadata.yml@939a8c57bb5737d6399ae072c0830048356a0486 # v1.72.2
     with:
       runs-on: ubuntu-24.04
       check-backlog: true
